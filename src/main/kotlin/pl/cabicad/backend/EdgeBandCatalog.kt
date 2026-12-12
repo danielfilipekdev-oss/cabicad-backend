@@ -6,21 +6,25 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
+import java.time.Instant
 
 /**
- * Catalog of edge bands (okleiny krawędzi / obrzeża) for the frontend's band picker – the same tree as the
- * boards: type (ABS, PCV, melamina) → brand → concrete band. A band decides the look of the banded edges
- * (texture), the thicknesses it comes in and the widths of the roll (the band must be wider than the
- * board is thick). `matchingBoardIds` links a band to the boards of the same decor – the picker offers
- * them first ("pasujące do płyty").
+ * Catalog of edge bands (okleiny krawędzi / obrzeża) for the frontend's band picker – the same tree as the boards:
+ * type → brand → concrete band. A band decides the look of the banded edges (texture), the thicknesses it comes in
+ * and the widths of the roll. `matchingBoardIds` links a band to the boards of the same decor – the picker offers them
+ * first ("pasujące do płyty").
  *
- * Hard-coded mockup for now ([MockEdgeBandCatalogRepository]); later Firebase.
+ * The built-in bands ([BuiltInBands.BASE] – "Bazowe", the colours of the system boards) + the manufacturers' bands
+ * kept with the boards ([StoredBoardCatalogRepository], `<data-dir>/board-catalog.json`) by the syncs: egger.com
+ * ([EggerCatalogSync] – every decor Egger makes as an edge band; Egger does not publish the material, thicknesses nor
+ * roll widths on its decor pages – the bands have none, entered by hand) and kronospan.com ([KronospanCatalogSync] – a
+ * band per decor and texture with the thicknesses and roll widths offered); type [BuiltInBands.DECOR_TYPE].
  */
 
 /** One concrete edge band = a leaf of the picker tree. */
 data class EdgeBandModel(
     val id: String,
-    /** Brand / manufacturer of the band (Egger, Spander, Schilsner …). */
+    /** Brand / manufacturer of the band (Egger, Kronospan). */
     val brand: String,
     /** Id of the band type ([EdgeBandCatalog.types]). */
     val type: String,
@@ -33,14 +37,24 @@ data class EdgeBandModel(
     val textureSize: TextureSize?,
     /** The decor has a grain / pattern direction – it is laid along the edge. */
     val grainMatters: Boolean,
-    /** Available thicknesses [mm]; empty = any thickness entered by hand. */
+    /** Available thicknesses [mm] as the manufacturer gives them; empty = not known – any thickness entered by hand. */
     val thicknesses: List<Double>,
-    /** Widths [mm] of the rolls. */
+    /** Widths [mm] of the rolls; empty = not known. */
     val widths: List<Double>,
     /** Average colour (CSS hex). */
     val color: String,
     /** Ids of the boards ([BoardModel.id]) the band matches (same decor). */
     val matchingBoardIds: List<String>,
+    val source: String? = null,
+    val updatedAt: Instant? = null,
+    /** Kept by the sync with the manufacturer's site ("egger"). */
+    val managed: String? = null,
+    /** Gone from the manufacturer's offer – kept for the furniture that use it. */
+    val discontinued: Boolean = false,
+    /** Thicknesses the manufacturer gave before and does not any more. */
+    val discontinuedThicknesses: List<Double> = emptyList(),
+    /** The thickness a band gets when chosen (the built-in ones). */
+    val defaultThickness: Double? = null,
 )
 
 data class EdgeBandCatalog(
@@ -49,71 +63,60 @@ data class EdgeBandCatalog(
     val bands: List<EdgeBandModel>,
 )
 
+object BuiltInBands {
+    /** The manufacturer's band in a decor – the material is not published (Egger: ABS, PP or PMMA). */
+    const val DECOR_TYPE = "DECOR"
+    /** The built-in bands in the colours of the system boards. */
+    const val SYSTEM_TYPE = "SYSTEM"
+
+    val TYPES = listOf(BoardType(SYSTEM_TYPE, "Obrzeża systemowe"), BoardType(DECOR_TYPE, "Obrzeże w dekorze"))
+
+    private fun base(id: String, code: String, name: String, color: String, board: String) =
+        EdgeBandModel(id, RAW_BRAND, SYSTEM_TYPE, code, name, null, null, false, emptyList(), emptyList(), color, listOf(board), defaultThickness = 0.8)
+
+    /** "Bazowe": the bands of the system boards' colours (any thickness / width). */
+    val BASE = listOf(
+        base("band-white", "OB-BI", "Obrzeże białe", "#f3f2ee", "system-white"),
+        base("band-brown", "OB-BR", "Obrzeże brązowe", "#6b4a31", "system-brown"),
+        base("band-black", "OB-CZ", "Obrzeże czarne", "#222222", "system-black"),
+        base("band-light-brown", "OB-JB", "Obrzeże jasnobrązowe", "#b28a63", "system-light-brown"),
+    )
+}
+
 interface EdgeBandCatalogRepository {
     fun catalog(): EdgeBandCatalog
 
     fun findBand(id: String): EdgeBandModel? = catalog().bands.find { it.id == id }
 }
 
-private const val EGGER_H1145 = "https://cdn.egger.com/img/pim/8854363537438/8854522462238/original.jpg?width=1024&srcext=png"
-private const val EGGER_W1000 = "https://cdn.egger.com/img/pim/8854478520350/8854478553118/original.jpg?width=1024&srcext=png"
-private const val EGGER_F186 = "https://cdn.egger.com/img/pim/8854324805662/8854505521182/original.jpg?width=1024&srcext=png"
-private const val KRONO = "https://kronospan.com/public/files/decors/kronodesign/K"
-
-/**
- * Mockup: Egger ABS edging (Egger's own sizes: 0.4 / 0.8 / 2 mm, rolls 22–43 mm) for the three Egger
- * decors; ABS bands of Spander / Schilsner – the Polish producers of edges matched to Kronospan decors
- * (e.g. Spander K003 PW: 22 and 43 mm × 0.8 / 1 / 2 mm); plus plain PCV / melamine bands. Decor images
- * are the manufacturers' board decor images (the band carries the same print).
- */
+/** The edge bands of [StoredBoardCatalogRepository] (one file with the boards – the sync writes both). */
 @Component
-class MockEdgeBandCatalogRepository : EdgeBandCatalogRepository {
-    private val eggerThicknesses = listOf(0.4, 0.8, 2.0)
-    private val eggerWidths = listOf(22.0, 23.0, 28.0, 33.0, 43.0)
-    private val eggerSize = TextureSize(1300.0, 2800.0)
-    private val kronoSize = TextureSize(900.0, 1350.0)
+class StoredEdgeBandCatalogRepository(private val store: StoredBoardCatalogRepository) : EdgeBandCatalogRepository {
+    override fun catalog(): EdgeBandCatalog = store.bandCatalog()
 
-    private val catalog = EdgeBandCatalog(
-        types = listOf(BoardType("ABS", "ABS"), BoardType("PCV", "PCV"), BoardType("MELAMINE", "Melamina")),
-        bands = listOf(
-            // ---- Egger ABS ------------------------------------------------------------------------
-            EdgeBandModel("egger-abs-h1145-st10", "Egger", "ABS", "H1145 ST10", "Dąb Bardolino naturalny",
-                EGGER_H1145, eggerSize, true, eggerThicknesses, eggerWidths, "#c1a385", listOf("egger-h1145-st10")),
-            EdgeBandModel("egger-abs-w1000-st9", "Egger", "ABS", "W1000 ST9", "Biały Premium",
-                EGGER_W1000, eggerSize, false, eggerThicknesses, eggerWidths, "#f9faf2", listOf("egger-w1000-st9")),
-            EdgeBandModel("egger-abs-f186-st9", "Egger", "ABS", "F186 ST9", "Beton Chicago jasnoszary",
-                EGGER_F186, eggerSize, false, eggerThicknesses, eggerWidths, "#9a9693", listOf("egger-f186-st9")),
-            // ---- ABS matched to Kronospan decors --------------------------------------------------------
-            EdgeBandModel("spander-abs-k003-pw", "Spander", "ABS", "K003 PW", "Dąb Craft złoty",
-                "$KRONO/K003.jpg", kronoSize, true, listOf(0.8, 1.0, 2.0), listOf(22.0, 43.0), "#c39a73", listOf("kronospan-k003-pw")),
-            EdgeBandModel("spander-abs-k520-su", "Spander", "ABS", "K520 SU", "Szmaragd ciemny",
-                "$KRONO/K520.jpg", kronoSize, false, listOf(0.8, 1.0, 2.0), listOf(22.0, 43.0), "#3f5c5a", listOf("kronospan-k520-su")),
-            EdgeBandModel("schilsner-abs-k350-rt", "Schilsner", "ABS", "K350 RT", "Beton Flow",
-                "$KRONO/K350.jpg", kronoSize, true, listOf(0.8, 2.0), listOf(22.0), "#bdbab4", listOf("kronospan-k350-rt")),
-            // ---- plain colours ---------------------------------------------------------------------------
-            EdgeBandModel("pcv-black", "Uniwersalne", "PCV", "CZ-M", "Czarne mat",
-                null, null, false, emptyList(), listOf(22.0, 43.0), "#1f1f1f", emptyList()),
-            EdgeBandModel("melamine-white", "Uniwersalne", "MELAMINE", "BI-MEL", "Biała melamina (z klejem)",
-                null, null, false, listOf(0.3, 0.4), listOf(19.0, 22.0, 24.0), "#f4f3ee", emptyList()),
-        ),
-    )
-
-    override fun catalog(): EdgeBandCatalog = catalog
+    override fun findBand(id: String): EdgeBandModel? = store.findBand(id)
 }
 
 /**
- * Edge band catalog API: `GET /api/edge-bands/catalog`, `GET /api/edge-bands/{id}/texture` (image proxy,
- * see [TextureProxy]).
+ * Edge band catalog API: `GET /api/edge-bands/catalog`, `GET /api/edge-bands/{id}/texture` (made by the sync, or the
+ * manufacturer's image through [TextureProxy]), `GET /api/edge-bands/{id}/thumbnail` ([Thumbnails]).
  */
 @RestController
 @RequestMapping("/api/edge-bands")
 class EdgeBandCatalogController(
     private val repository: EdgeBandCatalogRepository,
+    private val store: StoredBoardCatalogRepository,
     private val textures: TextureProxy,
+    private val thumbnails: Thumbnails,
 ) {
     @GetMapping("/catalog")
     fun catalog(): EdgeBandCatalog = repository.catalog()
 
     @GetMapping("/{id}/texture")
-    fun texture(@PathVariable id: String): ResponseEntity<ByteArray> = textures.serve(repository.findBand(id)?.textureUrl)
+    fun texture(@PathVariable id: String): ResponseEntity<ByteArray> =
+        textures.serveTexture(repository.findBand(id)?.textureUrl) { store.bandTextureBytes(id) }
+
+    @GetMapping("/{id}/thumbnail")
+    fun thumbnail(@PathVariable id: String): ResponseEntity<ByteArray> =
+        thumbnails.serve(repository.findBand(id)?.textureUrl) { store.bandTextureBytes(id) }
 }

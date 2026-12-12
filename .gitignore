@@ -34,3 +34,6 @@ build/
 .idea/
 *.iml
 .vscode/
+
+# Local data of the application: the encryption key of secrets and the AI settings (never commit)
+data/

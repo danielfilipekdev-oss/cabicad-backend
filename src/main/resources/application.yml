@@ -7,6 +7,94 @@ server:
   port: ${SERVER_PORT:8080}
 
 cabicad:
+  # Where the encrypted API keys (secret.key, ai-settings.json) are kept – override with CABICAD_DATA_DIR
+  data-dir: ${CABICAD_DATA_DIR:./data}
+  ai:
+    # Claude API (Messages API) of the plan assistant; a mock server can be set with CABICAD_AI_BASE_URL
+    base-url: ${CABICAD_AI_BASE_URL:https://api.anthropic.com}
+    api-version: 2026-10-21
+    timeout-seconds: 600
+    screening-model: claude-haiku-5-5
+    # OpenRouter (any model, one key – Ustawienia AI); a mock server can be set with CABICAD_OPENROUTER_BASE_URL
+    openrouter:
+      base-url: ${CABICAD_OPENROUTER_BASE_URL:https://openrouter.ai/api}
+      screening-model: anthropic/claude-haiku-5.5
+      models-ttl-minutes: 60
+    # The AI endpoints spend your API credits: by default only requests from this computer (CABICAD_AI_ALLOW_REMOTE)
+    allow-remote: ${CABICAD_AI_ALLOW_REMOTE:false}
+  models:
+    # 3D models (Modele 3D): adding files, the library's changes and generating only from this computer (CABICAD_MODELS_ALLOW_REMOTE)
+    allow-remote: ${CABICAD_MODELS_ALLOW_REMOTE:false}
+    # Generating them through fal.ai (Ustawienia AI → Modele 3D); mock servers can be set with the variables below
+    fal:
+      api-url: ${CABICAD_FAL_API_URL:https://api.fal.ai}
+      queue-url: ${CABICAD_FAL_QUEUE_URL:https://queue.fal.run}
+      rest-url: ${CABICAD_FAL_REST_URL:https://rest.fal.ai}
+      poll-ms: ${CABICAD_FAL_POLL_MS:2000}
+      timeout-minutes: 20
+  catalog:
+    # The board catalog's sync (Administrator) is started / set only from this computer, unless CABICAD_CATALOG_ALLOW_REMOTE
+    allow-remote: ${CABICAD_CATALOG_ALLOW_REMOTE:false}
+    # Background sync of the Egger decors with egger.com (public sitemap + decor pages, ~1 request/s, robots.txt);
+    # every 7 days by default (Administrator → Synchronizacja płyt). CABICAD_EGGER_SYNC=false – no automatic syncs.
+    egger-sync:
+      enabled: ${CABICAD_EGGER_SYNC:true}
+      base-url: ${CABICAD_EGGER_BASE_URL:https://www.egger.com}
+      image-host: ${CABICAD_EGGER_IMAGE_HOST:cdn.egger.com}
+      country-path: /pl/meble-i-aranzacja-wnetrz/dekory/
+      request-delay-ms: ${CABICAD_EGGER_DELAY_MS:1000}
+      image-width: 1024
+      initial-delay-ms: ${CABICAD_EGGER_INITIAL_DELAY_MS:60000}
+      check-interval-ms: 3600000
+    # Background sync of the Kronospan boards and edge bands with kronospan.com (Kronodesign, the Polish site: the
+    # products' lists of decors + decor pages with the thicknesses and roll widths offered, ~1 request/s, robots.txt).
+    # The real size of a decor image is not published – taken as texture-width-mm wide. CABICAD_KRONOSPAN_SYNC=false –
+    # no automatic syncs.
+    kronospan-sync:
+      enabled: ${CABICAD_KRONOSPAN_SYNC:true}
+      base-url: ${CABICAD_KRONOSPAN_BASE_URL:https://kronospan.com}
+      locale: pl_PL
+      request-delay-ms: ${CABICAD_KRONOSPAN_DELAY_MS:1000}
+      texture-width-mm: ${CABICAD_KRONOSPAN_TEXTURE_WIDTH_MM:1200}
+      initial-delay-ms: ${CABICAD_KRONOSPAN_INITIAL_DELAY_MS:120000}
+      check-interval-ms: 3600000
+    # Background sync of the Swiss Krono boards with swisskrono.com (the Polish site: the One World collection's list
+    # of decors → the page of "Płyta wiórowa laminowana P2" with all its decors × structures, the thicknesses and the
+    # rapports' real sizes; robots.txt – Crawl-delay 10 s between its pages; the WebP images from its image server).
+    # No edge bands on the Polish site – the bands come from ostermann.eu (its pages of Swiss Krono boards recommend the
+    # matching Ostermann bands; gently: bands-delay-ms between its pages, stops at the first failure, a board's page
+    # read again after bands-refresh-days; a board Ostermann has nothing for – a band in its decor "do dobrania").
+    # bands-base-url empty – no bands. CABICAD_SWISSKRONO_SYNC=false – no automatic syncs.
+    swisskrono-sync:
+      enabled: ${CABICAD_SWISSKRONO_SYNC:true}
+      base-url: ${CABICAD_SWISSKRONO_BASE_URL:https://www.swisskrono.com}
+      collection-path: /pl-pl/produkty/produkty-meblowe/plyty-laminowane/kolekcja-one-world/
+      image-hosts: ${CABICAD_SWISSKRONO_IMAGE_HOSTS:proxy-tessa.swikr-web51.eimed-server.de}
+      request-delay-ms: ${CABICAD_SWISSKRONO_DELAY_MS:1000}
+      rapport-length-mm: 1300
+      bands-base-url: ${CABICAD_SWISSKRONO_BANDS_BASE_URL:https://www.ostermann.eu}
+      bands-locale: pl_PL
+      bands-delay-ms: ${CABICAD_SWISSKRONO_BANDS_DELAY_MS:8000}
+      bands-refresh-days: 30
+      initial-delay-ms: ${CABICAD_SWISSKRONO_INITIAL_DELAY_MS:180000}
+      check-interval-ms: 3600000
+    # Background sync of the Pfleiderer boards with pfleiderer.com (the Polish site: the page of DecoBoard P2 – melamine
+    # faced chipboard – gives its decors, thicknesses and structures in its configurator; every decor's page – the
+    # structures it is made in as a melamine faced board and the decor piece's image with its real size; robots.txt,
+    # request-delay-ms between its requests). The edge bands – Ostermann's from ostermann.eu, as for Swiss Krono.
+    # CABICAD_PFLEIDERER_SYNC=false – no automatic syncs.
+    pfleiderer-sync:
+      enabled: ${CABICAD_PFLEIDERER_SYNC:true}
+      base-url: ${CABICAD_PFLEIDERER_BASE_URL:https://www.pfleiderer.com}
+      product-path: /pl-pl/produkty/plyty-powlekane/szczegoly/decoboard-p2
+      decor-path: /pl-pl/produkty/dekory/szczegoly/
+      request-delay-ms: ${CABICAD_PFLEIDERER_DELAY_MS:2000}
+      bands-base-url: ${CABICAD_PFLEIDERER_BANDS_BASE_URL:https://www.ostermann.eu}
+      bands-locale: pl_PL
+      bands-delay-ms: ${CABICAD_PFLEIDERER_BANDS_DELAY_MS:8000}
+      bands-refresh-days: 30
+      initial-delay-ms: ${CABICAD_PFLEIDERER_INITIAL_DELAY_MS:240000}
+      check-interval-ms: 3600000
   cors:
     # Frontend origins allowed to call /api/** directly (Vite dev server + vite preview).
     # In dev the frontend normally goes through the Vite proxy (same origin), CORS is a fallback

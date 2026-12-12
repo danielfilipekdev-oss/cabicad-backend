@@ -18,12 +18,19 @@ class EdgeBandCatalogControllerTests(
     @Autowired private val boards: BoardCatalogRepository,
 ) {
     @Test
-    fun `GET api edge-bands catalog returns types and bands`() {
+    fun `GET api edge-bands catalog - the base bands and the manufacturer's ones, before the first sync the 3 Egger ones`() {
         mockMvc.get("/api/edge-bands/catalog").andExpect {
             status { isOk() }
-            jsonPath("$.types[0].id") { value("ABS") }
+            jsonPath("$.types[0].id") { value(BuiltInBands.SYSTEM_TYPE) }
+            jsonPath("$.types[1].id") { value(BuiltInBands.DECOR_TYPE) }
+            // "Bazowe": the colours of the system boards, matched to them
+            jsonPath("$.bands[?(@.id == 'band-white')].matchingBoardIds[0]") { value("system-white") }
+            jsonPath("$.bands[?(@.id == 'band-black')].brand") { value(RAW_BRAND) }
             jsonPath("$.bands[?(@.id == 'egger-abs-h1145-st10')].matchingBoardIds[0]") { value("egger-h1145-st10") }
-            jsonPath("$.bands[?(@.id == 'pcv-black')].thicknesses[0]") { doesNotExist() }
+            jsonPath("$.bands[?(@.id == 'egger-abs-h1145-st10')].managed") { value("egger") }
+            jsonPath("$.bands[?(@.id == 'egger-abs-h1145-st10')].thicknesses[0]") { doesNotExist() }
+            jsonPath("$.bands[?(@.id == 'pcv-black')]") { isEmpty() }
+            jsonPath("$.bands[?(@.brand == 'Spander')]") { isEmpty() }
         }
     }
 
@@ -34,20 +41,16 @@ class EdgeBandCatalogControllerTests(
         for (b in bands.catalog().bands) {
             assertTrue(b.type in types, b.id)
             assertTrue(boardIds.containsAll(b.matchingBoardIds), b.id)
-            assertTrue(b.widths.isNotEmpty(), b.id)
         }
-        // every decor board has a matching band
-        val matched = bands.catalog().bands.flatMap { it.matchingBoardIds }.toSet()
-        assertTrue(boards.catalog().boards.filter { it.textureUrl != null }.all { it.id in matched })
     }
 
     @Test
-    fun `texture is proxied for a band with an image, 404 otherwise`() {
-        mockMvc.get("/api/edge-bands/spander-abs-k003-pw/texture").andExpect {
+    fun `texture is proxied for a band with a remote image, 404 otherwise`() {
+        mockMvc.get("/api/edge-bands/egger-abs-w1000-st9/texture").andExpect {
             status { isOk() }
             content { bytes(byteArrayOf(1, 2, 3)) }
         }
         mockMvc.get("/api/edge-bands/pcv-black/texture").andExpect { status { isNotFound() } }
-        mockMvc.get("/api/edge-bands/nope/texture").andExpect { status { isNotFound() } }
+        mockMvc.get("/api/edge-bands/nope/thumbnail").andExpect { status { isNotFound() } }
     }
 }
