@@ -106,6 +106,9 @@ object RoomChatPrompts {
           A solid stays the plain stand-in; use 3D models when the user wants the real
           look of appliances, plants and decorations. The same model can stand in the room many times – never make a
           new one of an object that already has a model.
+        - Handles (uchwyty, rączki, gałki), legs, blendy, drawers and fronts belong to a furniture: they are NEVER 3D
+          models – change them with the furniture_* tools (load_furniture_tools first; handles: furniture_set_handles).
+          3D models are only for things standing on their own in the room.
         - To put a 3D model into the room ALWAYS start with find_models: it searches the project's pool and the shared
           library (built by the user). Then:
           - candidates found: ask_use_model with its search_id and the ids of the fitting candidates (up to 4) and end
@@ -437,7 +440,7 @@ object RoomChatPrompts {
         tool(
             LOAD_FURNITURE_TOOLS,
             "Loads the tools that change the inside of a furniture (furniture_*: carcass, shelves / partitions, fronts, drawers, sliding doors, " +
-                "legs, blendy, boards, joints, edge bands, cut-outs, grooves, materials), furniture_guide and the tools of the room's single boards " +
+                "legs, blendy, front handles, boards, joints, edge bands, cut-outs, grooves, materials), furniture_guide and the tools of the room's single boards " +
                 "(board_*: edge bands, cut-outs, grooves of formatki). Call it once, when the inside of a furniture or the edges / outline / grooves " +
                 "of a formatka are to be changed; they stay available for the rest of the conversation.",
         ),

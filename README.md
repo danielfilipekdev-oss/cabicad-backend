@@ -11,6 +11,10 @@ Backend for CabiCAD application
 ./gradlew build        # compile + tests
 ```
 
+## Tests
+- `./gradlew test` – the tests of the controllers, the catalog syncs (against mocks of the manufacturers' pages), the AI clients (against mocks of the APIs), the models. Run them with an empty `data/` (the dev server fills it – a texture test then fails): move `data/` aside or point `CABICAD_DATA_DIR` elsewhere.
+- **CI** (`.github/workflows/ci.yml`): on every push to `main` and every pull request GitHub runs `./gradlew test` (Java 21, empty data); the test report of a failed run is in its artifacts.
+
 ## Frontend integration
 - Server listens on `http://localhost:8080` (`server.port`, override with `SERVER_PORT`).
 - REST API lives under `/api/**`.
@@ -226,13 +230,14 @@ Backend for CabiCAD application
   robots.txt, no product page / configurator),
   `CatalogSyncControllerTests` (the four sources, 404 for another, settings, a sync by hand, loopback only).
 
-## AI – the assistants (Claude API or OpenRouter) (`ai/`)
+## AI – the assistants (OpenRouter) (`ai/`)
 Three assistants of the frontend: the **room plan** assistant in the room dialog (apartment plans → the room's plan), the
 **furniture** assistant in the furniture editor (the conversation, sketches and files → changes of the furniture) and the
 **room** assistant in the room view (a whole room: plan, furniture, boards, solids, joints – and the insides of furniture
 when needed). The backend owns the API keys, the system prompts and the tools; the browser never talks to a model API.
-The requests go to the provider of the settings: the **Claude API** (Anthropic directly – as before) or **OpenRouter**
-(any model – see *OpenRouter* below).
+All the requests go to **OpenRouter** – the only provider (one key, any model – see *OpenRouter* below). The direct
+Claude API (Anthropic's own key, `ClaudeClient`, `AiModels` with the prices of the Claude models, `count_tokens`, deferred
+tools) was removed on 2026-12-14; the Claude models are used through OpenRouter.
 One service for all (`AssistantChatService`) with a profile each (`AssistantProfile`: system prompt, tools, which tools the
 frontend runs, the tag of the state block, limits, deferred tools): `PlanChatPrompts.PROFILE`, `FurnitureChatPrompts.PROFILE`,
 `RoomChatPrompts.PROFILE`.
@@ -247,32 +252,30 @@ frontend runs, the tag of the state block, limits, deferred tools): `PlanChatPro
   `furniture_guide`, whose description is the furniture model (`FurnitureChatPrompts.FURNITURE_MODEL` – shared, no longer
   in the room prompt) – plus `board_get_details`, `board_set_edge_banding`, `board_set_cutouts`, `board_set_grooves`
   (`BOARD_TOOLS`): the furniture assistant's board tools on the room's single boards (formatki – `board_ids` / `board_id`
-  are their `P…` ids, no `target`). They go in every request with
-  `defer_loading: true` – the API keeps them out of the prompt (the tool search mechanism; no beta header, Opus / Sonnet /
-  Haiku 5.5) – until the model calls the loader `load_furniture_tools` (`AssistantProfile.toolLoaders`): whatever the
-  frontend answers, its `tool_result` is built here as their `tool_reference` blocks (only them – the documented form of a
-  client-side tool search), which the API expands into their definitions in place, so the cached prefix does not change
-  and they stay available for the rest of the conversation (not shortened in older messages; no cache breakpoint on such a
-  block). If the API refuses deferred tools (a 400 naming `defer_loading` / `tool_reference`), the request is sent again with
-  them as ordinary tools and the loader's result as a sentence – and so on until a restart (`deferredSupported`); a thinking
-  block that then no longer fits its prefix is handled by the `drop_block` retry below. The state block is
+  are their `P…` ids, no `target`). They go as ordinary tools in every
+  request (OpenRouter has `defer_loading` only for its own tools); the prompt still has the model call the loader
+  `load_furniture_tools` (`AssistantProfile.toolLoaders`) first – whatever the frontend answers, its result says they are
+  available. The state block is
   `<current_room>` (whole only in the latest message, like the others; walls with `no` – their number in the plan editor,
   so "ściana 2" can be used wherever a wall is named – and `selected`: the wall or thing selected in the room view, what
   "ta ściana" / "ten mebel" means); short ids are made by the frontend. Base context:
   its own (`room`) + the TEXT of the furniture assistant's (`AssistantProfile.alsoBaseContextTextOf`) – it designs
   furniture too. `max_tokens` 24 000 (a whole room in one answer), 300 turns.
 
-- `GET /api/settings/ai` → `{ enabled, model, apiKeyConfigured, apiKeyHint, apiKeySource, availableModels[], pricesAsOf }` – the key
-  itself is never returned (hint `sk-ant-…1234`). `PUT /api/settings/ai` `{ enabled, model, apiKey }` (`apiKey`: `null` =
-  keep, `""` = remove). `POST /api/settings/ai/test` `{ apiKey? }` – checks the typed / saved key with `GET /v1/models`
-  (free).
+- `GET /api/settings/ai` → `{ enabled, openRouterModel, openRouterKey { configured, hint, source }, openRouterNoDataCollection,
+  openRouterImageModel }` – the key itself is never returned (hint `sk-or-…1234`). `PUT /api/settings/ai` `{ enabled,
+  openRouterModel?, openRouterApiKey?, openRouterNoDataCollection?, openRouterImageModel? }` (null = unchanged; the key `""`
+  = remove; fields of older frontends – `model`, `provider`, `apiKey` – are ignored). `POST /api/settings/ai/test`
+  `{ apiKey? }` – checks the typed / saved OpenRouter key with `GET /v1/key` (free) and tells its usage and limit.
+  An `ai-settings.json` of an older version (with `provider`, `model`, `apiKeyEncrypted`) is read with its OpenRouter
+  settings; the rest is ignored and gone with the next save.
 - **Base context** (`AiContextService`, `AiContextController`; Ustawienia AI → *Kontekst bazowy*): per assistant
   (`plan`, `furniture`, `room`) a text (≤ 20 000 characters – the user's standing guidance, e.g. carpentry practices) and up to
   5 reference files (PDF, PNG, JPG, WEBP, TXT, MD; ≤ 5 MB each, 8 MB together – counted with the conversation's files
   toward its limit), kept in `<data-dir>/ai-context.json` + `<data-dir>/ai-context/<id>`. `GET /api/settings/ai/context`
   → `{ plan, furniture, room, render, limits }`; `PUT /api/settings/ai/context/{assistant}` `{ text }`;
   `POST …/{assistant}/files` `{ name, mediaType, data }` – screened for prompt injection like a chat upload (a suspected
-  file is kept switched off) and its tokens counted (`POST /v1/messages/count_tokens`, free); `PUT …/files/{id}`
+  file is kept switched off; `tokens` only on files added before OpenRouter was the only provider); `PUT …/files/{id}`
   `{ enabled }`; `DELETE …/files/{id}`. Every conversation starts with it (`buildMessages`): the text in
   `<base_context>` (escaped), the files switched on as results of `read_attachment` labelled `source: base_context`
   (text files as text) in an exchange before the first message. The system prompts say how to use it (the text like
@@ -281,9 +284,12 @@ frontend runs, the tag of the state block, limits, deferred tools): `PlanChatPro
 - `POST /api/ai/plan-chat`, `POST /api/ai/furniture-chat` `{ turns[] }` → `{ content[], stopReason, model, usage, note }` –
   one answer to the conversation kept by the frontend (typed turns: user `{ text, plan | context, attachments[],
   toolResults[] }`, assistant `{ content[] }`), checked and rebuilt into a Messages API request. The answer's tool calls
-  (`set_room_plan`; the 27 furniture tools – `get_furniture_state`, `find_in_catalog`, `set_furniture_size`, `add_carcass`,
+  (`set_room_plan`; the furniture tools – `get_furniture_state`, `find_in_catalog`, `set_furniture_size`, `add_carcass`,
   `set_carcass_relations`, `add_dividers`, `set_section_layout`, `set_auto_dividers`, `clear_section`, `add_front`,
-  `change_front`, `add_drawers`, `change_drawer`, `add_sliding_doors`, `set_legs`, `set_blend`, `remove_items`,
+  `change_front`, `add_drawers`, `change_drawer`, `get_drawer_details`, `copy_drawer_stack`, `set_drawer_drilling`,
+  `add_sliding_doors`, `set_legs` (type, height, the leg's own dimensions and its round / square mounting plate – also read from a
+  leg's drawing), `set_blend`, `set_handles` (front handles – defaults of the doors / drawers, single
+  fronts' own or none; the prompts say handles are never 3D models), `remove_items`,
   `update_board`, `add_board`, `set_material`, and for single boards `get_board_details`, `add_joint`, `change_joint`,
   `remove_joints`, `set_edge_banding`, `set_cutouts`, `set_grooves`) are run by the frontend (`src/ai/furnitureTools.ts` – the same operations
   as the panels; keep the names and inputs in step) and their results come with the next turn (the furniture: JSON passed
@@ -306,33 +312,26 @@ frontend runs, the tag of the state block, limits, deferred tools): `PlanChatPro
   `POST /api/ai/screen` (one attachment) → `{ suspected, reason }`.
 - Attachments carry `source`: `upload` (untrusted – labelled so in the `read_attachment` result, screened by the frontend),
   `sketch` (drawn by the user in the application – their intent), `view` (a screenshot of the editor).
-- **Cost**: `AiModels` keeps the prices of the models (USD per million tokens: input, output, 5-minute cache write, cache
-  read; Haiku 5.5 – higher rates for a request whose prompt, cached tokens included, is over 100 000 tokens; taken
-  from https://platform.claude.com/docs/en/about-claude/pricing on `PRICES_AS_OF` – update them there). Every API call
-  of an answer and of the screening is priced on its own (`ChatCost.of`) and the answer's `usage.cost` is the sum
-  (`{ input, cacheWrite, cacheRead, output, total }`, null for a model without prices); the screening returns its
-  `usage` too. The models with their prices go to the frontend in `availableModels[].pricing`.
+- **Cost**: what OpenRouter charged for every call of an answer and of the screening (see *OpenRouter* – *Cost*); the
+  answer's `usage.cost` is the sum (`{ input, cacheWrite, cacheRead, output, total }`, null when a call has no price);
+  the screening returns its `usage` too.
 - Answers may use basic Markdown (the prompts allow bold, lists, `code`, small tables; no links / images) – the
   frontend renders it without HTML, links are not clickable and images are not loaded.
 - Errors: `{ message, code }` – 409 `not-configured` (AI off / no key), 400 `bad-request`, 403 `forbidden`, 502 `api-…`
-  (an error of the model API or of the connection; `AiApiException`).
+  (an error of OpenRouter or of the connection; `AiApiException`).
 - Key storage: `<cabicad.data-dir>/ai-settings.json` with the key encrypted (AES-256-GCM, `SecretCipher`); the encryption
   key is `<data-dir>/secret.key` (created on first use, owner-only where the file system allows) or `CABICAD_SECRET_KEY`
-  (Base64 of 32 bytes). `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` work as fallback keys. **`data/` is in `.gitignore` – never commit it.**
-- Configuration (`application.yml`): `CABICAD_DATA_DIR` (default `./data`), `CABICAD_AI_BASE_URL` (a mock server in
-  tests), `CABICAD_OPENROUTER_BASE_URL` (default `https://openrouter.ai/api`), `cabicad.ai.api-version` (`2026-10-21`),
-  `cabicad.ai.timeout-seconds` (600), `cabicad.ai.screening-model` (`claude-haiku-5-5`), `cabicad.ai.openrouter.*`,
+  (Base64 of 32 bytes). `OPENROUTER_API_KEY` works as a fallback key. **`data/` is in `.gitignore` – never commit it.**
+- Configuration (`application.yml`): `CABICAD_DATA_DIR` (default `./data`), `CABICAD_OPENROUTER_BASE_URL` (default
+  `https://openrouter.ai/api`; a mock server in tests), `cabicad.ai.timeout-seconds` (600), `cabicad.ai.openrouter.*`,
   `CABICAD_AI_ALLOW_REMOTE` (default `false`: the AI endpoints answer only requests from this computer – they spend the
   owner's credits).
-- Models to choose (`AiModels`): Claude Sonnet 5.5 (default), Opus 5.5, Haiku 5.5.
+- The model: any of OpenRouter's list (default `anthropic/claude-sonnet-5.5`).
 - **OpenRouter** (`OpenRouterClient`, `OpenRouterModels`, `ModelConnections`, `ChatCompletionsFormat`): one key
-  (`sk-or-…`, encrypted next to the Claude key; `OPENROUTER_API_KEY` as a fallback), any model of its list. Settings
-  (`PUT /api/settings/ai`): `provider` (`anthropic` | `openrouter`), `openRouterModel` (`company/model[:variant]`),
-  `openRouterApiKey` (null = unchanged, "" = remove), `openRouterNoDataCollection` (default true: `provider.data_collection:
-  deny` – only providers that keep no data; the free variants usually need it off); the Claude settings (`model`,
-  `apiKey`) stay as they are. `GET /api/settings/ai` adds `provider`, `openRouterModel`, `openRouterKey {configured, hint,
-  source}`, `anthropicKey`, `activeModel`; `apiKeyConfigured` = the key of the provider in use. `POST /test` with
-  `provider: openrouter` checks the key by `GET /v1/key` (free) and tells its usage and limit.
+  (`sk-or-…`, encrypted; `OPENROUTER_API_KEY` as a fallback), any model of its list. Settings (`PUT /api/settings/ai`):
+  `openRouterModel` (`company/model[:variant]`), `openRouterApiKey` (null = unchanged, "" = remove),
+  `openRouterNoDataCollection` (default true: `provider.data_collection: deny` – only providers that keep no data; the
+  free variants usually need it off).
   - **The list** `GET /api/settings/ai/openrouter/models[?refresh=true]` → `{ models[], fetchedAt }`: from
     `GET /v1/models?sort=most-popular&input_modalities=file,image&supported_parameters=tools` (public; kept
     `cabicad.ai.openrouter.models-ttl-minutes`, 60; filtered again here: files + images + tools + text out, no `:batch`
@@ -348,25 +347,23 @@ frontend runs, the tag of the state block, limits, deferred tools): `PlanChatPro
     `ChatCompletionsFormat`: system message, tools as functions, `tool_calls` / `tool` messages; a file of a
     `read_attachment` result goes into the user message after the tool messages with the same label – a tool message takes
     only text; the model's `reasoning_details` kept as a `reasoning` block of the answer and sent back with it in every
-    message (Gemini needs its thought signatures with the calls); Claude's thinking left out). The deferred tools go as
-    ordinary ones through OpenRouter (its spec has `defer_loading` only for its own tools); `max_tokens` no higher than
+    message (Gemini needs its thought signatures with the calls); Claude's thinking left out). `max_tokens` no higher than
     the model's `max_completion_tokens`. A `reasoning` block is left out for the Anthropic format; a thinking block whose
     signature does not fit (another model / account after a change in the settings) → once again without thinking blocks.
   - **Screening** through OpenRouter: Claude Haiku (`cabicad.ai.openrouter.screening-model`, `anthropic/claude-haiku-5.5`;
     the newest `claude-haiku-*` on the list when that one is not) by the Anthropic format, the same JSON answer format.
   - **Cost**: what OpenRouter charged (`usage.cost` of every response), split into input / cache / output by the model's
     prices from the list (from the prices alone when `cost` is missing). Base-context files get no token count
-    (OpenRouter has no `count_tokens`).
+    (OpenRouter has no `count_tokens`). Older conversations' answers of the former direct Claude API keep their
+    tokens; the frontend shows them without a price.
   - Errors in Polish (401 key, 402 no credit, 429 limits – low for free models, 502 / 503 provider, an error inside a
     200); the provider's own message (`metadata.raw`) in the details. Headers: `Authorization: Bearer`, `X-Title: CabiCAD`.
 - **The visualisations' base context** (`render` in the same endpoints; Ustawienia AI → *Kontekst bazowy* →
   *Wizualizacje*): the same text and up to 5 files – but no PDF (the image models do not read it), text files ≤ 20 000
-  characters (they go into the image model's prompt), no tokens counted. A file is screened like the others; when only the
-  visualisations are set up (AI on, an OpenRouter key, the assistants without theirs) by Claude Haiku through OpenRouter with
-  that key (`screenRenderContextFile`). Used by `RenderService` in every image (see below).
+  characters (they go into the image model's prompt), no tokens counted. A file is screened like the others (Claude Haiku
+  through OpenRouter). Used by `RenderService` in every image (see below).
 - **Visualisations – realistic images of a room** (`RenderService`, `RenderController`, `OpenRouterImageModels`; the
-  frontend's *✦ Renderuj* in the room view). Anthropic makes no images, so they always go to OpenRouter's **Image API**
-  with the OpenRouter key (also when the assistants use Anthropic directly); the model: `openRouterImageModel` of the
+  frontend's *✦ Renderuj* in the room view): OpenRouter's **Image API** with the OpenRouter key; the model: `openRouterImageModel` of the
   settings (default `google/gemini-3.1-flash-image`, validated like the chat model; `requireImageReady()` – AI on and an
   OpenRouter key, else 409 with where to enter it).
   - **The list** `GET /api/settings/ai/openrouter/image-models[?refresh=true]` → `{ models[], fetchedAt }`: from
@@ -443,6 +440,11 @@ Guarding against prompt injection (after the Claude docs "Mitigate jailbreaks an
 
 Costs: automatic prompt caching (`cache_control` at the top of the request) – the files of a conversation are sent with
 every message, but read from the cache (about a tenth of the price) when the next message comes within 5 minutes.
+
+Tests of the AI: `TestOpenRouter.kt` – `FakeOpenRouter` (answers the calls like OpenRouter, an empty list of models,
+records the bodies, paths, headers and keys) and `TestAi` (settings with an OpenRouter key and a Claude model, the
+service) – used by `PlanChatServiceTests`, `FurnitureChatTests`, `RoomChatTests`, `AiContextTests`, `OpenRouterTests`;
+`AiSettingsServiceTests` (the key, the models, the environment, a settings file of an older version), `AiControllersTests`.
 
 ## 3D models (`models/`)
 GLB models of real objects for the rooms (a fridge, a plant…) – kept here, used by the frontend's projects (their pools)

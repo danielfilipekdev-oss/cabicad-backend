@@ -69,7 +69,6 @@ object ChatCompletionsFormat {
                 is List<*> -> c.filterIsInstance<Map<String, Any?>>().forEach { p ->
                     when (p["type"]) {
                         "text" -> texts += p["text"] as? String ?: ""
-                        "tool_reference" -> texts += "Narzędzie dostępne: ${p["tool_name"]}"
                         else -> part(p)?.let { files += it }
                     }
                 }

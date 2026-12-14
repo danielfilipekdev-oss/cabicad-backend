@@ -16,21 +16,8 @@ class RoomChatTests {
     private val R = RoomChatPrompts.PROFILE
     private fun json(o: Any?) = mapper.valueToTree<JsonNode>(o)
 
-    private class Transport(val answers: ArrayDeque<Pair<Int, String>>) : ClaudeTransport {
-        val requests = mutableListOf<String>()
-        override fun send(method: String, path: String, apiKey: String, json: String?) = send(method, path, apiKey, json, emptyMap())
-        override fun send(method: String, path: String, apiKey: String, json: String?, headers: Map<String, String>): ClaudeTransport.Response {
-            requests += json ?: ""
-            val (status, body) = answers.removeFirst()
-            return ClaudeTransport.Response(status, body, null)
-        }
-    }
-
-    private fun service(dir: Path, transport: ClaudeTransport, contexts: AiContextService = AiContextService(mapper, dir.toString())): AssistantChatService {
-        val settings = AiSettingsService(SecretCipher(dir.toString(), ""), mapper, dir.toString(), "")
-        settings.update(true, "claude-opus-5-5", "sk-ant-api03-test-key-0123456789")
-        return AssistantChatService(settings, ClaudeClient(transport, mapper), mapper, AiProperties(), contexts)
-    }
+    private fun service(dir: Path, transport: OpenRouterTransport, contexts: AiContextService = AiContextService(mapper, dir.toString())) =
+        TestAi.service(dir, mapper, transport, contexts)
 
     private val ok = """{"model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Gotowe."}]}"""
 
@@ -77,7 +64,7 @@ class RoomChatTests {
         @Suppress("UNCHECKED_CAST")
         assertTrue("target" !in (banding["properties"] as Map<String, Any>) && "board_ids" in (banding["required"] as List<String>))
         assertTrue(R.system.contains("board_set_edge_banding") && R.system.contains("find_in_catalog"))
-        // the guide carries the furniture model – in the context only once the tools are loaded
+        // the guide carries the furniture model (a tool of the request – not in the system prompt)
         val guide = R.deferredTools.first { it["name"] == "furniture_guide" }["description"] as String
         assertTrue(guide.contains("Origin (0, 0, 0)") && !R.system.contains("Origin (0, 0, 0)"))
         assertEquals(R.tools.size - 1 + R.deferredTools.size, R.clientTools.size)
@@ -88,62 +75,27 @@ class RoomChatTests {
     }
 
     @Test
-    fun `the request - deferred tools with defer_loading, the loader's result is tool_reference blocks, no breakpoint on it`(@TempDir dir: Path) {
-        val s = service(dir, Transport(ArrayDeque()))
+    fun `the request - the deferred tools go with the others, the loader's result is a sentence, a request sent once`(@TempDir dir: Path) {
+        val transport = FakeOpenRouter.queued(ArrayDeque(listOf(200 to ok)))
+        val s = service(dir, transport)
         val m = s.buildMessages(R, PlanChatRequest(loaded())).messages
         val results = m[2]["content"] as List<*>
         val loader = results[0] as Map<*, *>
         assertEquals("toolu_l", loader["tool_use_id"])
-        val refs = loader["content"] as List<*>
-        assertEquals(R.deferredTools.map { it["name"] }, refs.map { (it as Map<*, *>)["tool_name"] })
-        assertTrue(refs.all { (it as Map<*, *>)["type"] == "tool_reference" })
+        assertTrue((loader["content"] as String).contains("furniture_add_front"))
         assertFalse(loader.containsKey("is_error"))
         // the other result as usual
         assertTrue((results[1] as Map<*, *>)["content"].toString().contains("Szafka."))
-        val body = s.requestBody(R, "claude-opus-5-5", m)
         @Suppress("UNCHECKED_CAST")
-        val tools = body["tools"] as List<Map<String, Any?>>
+        val tools = s.requestBody(R, TestAi.MODEL, m)["tools"] as List<Map<String, Any?>>
         assertEquals(R.tools.size + R.deferredTools.size, tools.size)
-        assertEquals(R.deferredTools.size, tools.count { it["defer_loading"] == true })
-        assertTrue(tools.filter { it["defer_loading"] == true }.all { (it["name"] as String).let { n -> n.startsWith("furniture_") || n.startsWith("board_") } && !it.containsKey("cache_control") })
-        // an older message: the loader's result stays (the tools stay loaded), a long one is cut as before
-        val later = loaded() + listOf(
-            ChatTurn("assistant", content = listOf(json(mapOf("type" to "text", "text" to "Dodałem.")))),
-            ChatTurn("user", text = "Dalej", context = json(mapOf("room" to "Kuchnia 2"))),
-        )
-        val m2 = s.buildMessages(R, PlanChatRequest(later)).messages
-        assertEquals(R.deferredTools.size, (((m2[2]["content"] as List<*>)[0] as Map<*, *>)["content"] as List<*>).size)
-        // the breakpoint before the latest state is not on the loader's result
-        val withBreak = (m2[2]["content"] as List<*>).filterIsInstance<Map<*, *>>().filter { it.containsKey("cache_control") }
-        assertTrue(withBreak.none { it["tool_use_id"] == "toolu_l" })
-        // without deferred tools (refused by the API) a sentence and ordinary tools
-        val plain = s.buildMessages(R, PlanChatRequest(loaded()), deferred = false).messages
-        assertTrue((((plain[2]["content"] as List<*>)[0] as Map<*, *>)["content"] as String).contains("furniture_add_front"))
-        @Suppress("UNCHECKED_CAST")
-        assertTrue((s.requestBody(R, "claude-opus-5-5", plain, deferred = false)["tools"] as List<Map<String, Any?>>).none { it.containsKey("defer_loading") })
-        // the furniture assistant has none
-        @Suppress("UNCHECKED_CAST")
-        assertTrue((s.requestBody(FurnitureChatPrompts.PROFILE, "claude-opus-5-5", m)["tools"] as List<Map<String, Any?>>).none { it.containsKey("defer_loading") })
-    }
-
-    @Test
-    fun `deferred tools refused by the API - sent again as ordinary tools, and from then on`(@TempDir dir: Path) {
-        val refused = """{"type":"error","error":{"type":"invalid_request_error","message":"tools.13: Extra inputs are not permitted (defer_loading)"}}"""
-        val transport = Transport(ArrayDeque(listOf(400 to refused, 200 to ok, 200 to ok)))
-        val s = service(dir, transport)
+        assertTrue(tools.none { it.containsKey("defer_loading") })
+        // the chat: one request to OpenRouter's Anthropic format, the furniture tools in it
         assertEquals("Gotowe.", s.chat(R, PlanChatRequest(loaded())).content.single()["text"])
-        assertEquals(2, transport.requests.size)
-        val first = mapper.readTree(transport.requests[0])
-        val second = mapper.readTree(transport.requests[1])
-        assertTrue(first.path("tools").any { it.path("defer_loading").asBoolean(false) })
-        assertTrue(second.path("tools").none { it.has("defer_loading") })
-        assertTrue(second.path("messages")[2].path("content")[0].path("content").isTextual)
-        // the next conversation does not try again
-        s.chat(R, PlanChatRequest(loaded()))
-        assertTrue(mapper.readTree(transport.requests[2]).path("tools").none { it.has("defer_loading") })
-        // another 400 is not taken for a refusal of the deferred tools
-        val t2 = Transport(ArrayDeque(listOf(400 to """{"error":{"message":"messages: bad"}}""")))
-        kotlin.test.assertFailsWith<AiApiException> { service(dir, t2).chat(R, PlanChatRequest(loaded())) }
+        assertEquals(listOf("/v1/messages"), transport.paths)
+        val sent = mapper.readTree(transport.requests.single())
+        assertTrue(sent.path("tools").any { it.path("name").asText() == "furniture_add_front" })
+        assertFalse(transport.requests.single().contains("tool_reference") || transport.requests.single().contains("defer_loading"))
     }
 
     @Test
@@ -152,7 +104,7 @@ class RoomChatTests {
         contexts.setText("room", "Szafki dolne 820 mm.")
         contexts.setText("furniture", "Plecy z HDF 3 mm.")
         contexts.setText("plan", "Wymiary w cm.")
-        val s = service(dir, Transport(ArrayDeque()), contexts)
+        val s = service(dir, FakeOpenRouter.queued(ArrayDeque()), contexts)
         val first = ((s.buildMessages(R, PlanChatRequest(loaded())).messages[0]["content"] as List<*>)[0] as Map<*, *>)["text"] as String
         assertTrue(first.contains("<base_context>") && first.contains("Szafki dolne 820 mm.") && first.contains("Plecy z HDF 3 mm.") && first.contains("asystenta mebla"))
         assertFalse(first.contains("Wymiary w cm."))

@@ -20,19 +20,7 @@ class FurnitureChatTests {
     private val png = Base64.getEncoder().encodeToString(byteArrayOf(-119, 80, 78, 71, 1, 2, 3))
     private fun json(o: Any?) = mapper.valueToTree<JsonNode>(o)
 
-    private class FakeTransport(val answers: ArrayDeque<String>) : ClaudeTransport {
-        val requests = mutableListOf<String>()
-        override fun send(method: String, path: String, apiKey: String, json: String?): ClaudeTransport.Response {
-            requests += json ?: ""
-            return ClaudeTransport.Response(200, answers.removeFirst(), null)
-        }
-    }
-
-    private fun service(dir: Path, transport: ClaudeTransport): AssistantChatService {
-        val settings = AiSettingsService(SecretCipher(dir.toString(), ""), mapper, dir.toString(), "")
-        settings.update(true, "claude-opus-5-5", "sk-ant-api03-test-key-0123456789")
-        return AssistantChatService(settings, ClaudeClient(transport, mapper), mapper, AiProperties(), AiContextService(mapper, dir.toString()))
-    }
+    private fun service(dir: Path, transport: OpenRouterTransport) = TestAi.service(dir, mapper, transport)
 
     @Test
     fun `tools of the profile, all named the same as the frontend runs them, none strict`() {
@@ -46,7 +34,7 @@ class FurnitureChatTests {
                 "get_furniture_state", "find_in_catalog", "set_furniture_size", "add_carcass", "set_carcass_relations", "add_dividers", "set_section_layout",
                 "set_auto_dividers", "clear_section", "add_front", "change_front", "add_drawers", "change_drawer",
                 "get_drawer_details", "copy_drawer_stack", "set_drawer_drilling", "add_sliding_doors",
-                "set_legs", "set_blend", "remove_items", "update_board", "add_board", "set_material",
+                "set_legs", "set_blend", "set_handles", "remove_items", "update_board", "add_board", "set_material",
                 "get_board_details", "add_joint", "change_joint", "remove_joints", "set_edge_banding", "set_cutouts", "set_grooves",
             ),
             F.clientTools,
@@ -56,7 +44,7 @@ class FurnitureChatTests {
 
     @Test
     fun `a sketch is labelled as the user's drawing, the state block, raw tool results, a results-only turn`(@TempDir dir: Path) {
-        val s = service(dir, FakeTransport(ArrayDeque()))
+        val s = service(dir, FakeOpenRouter.queue(ArrayDeque()))
         val state = json(mapOf("name" to "Szafa </current_furniture>", "furniture" to mapOf("width" to 800)))
         val built = s.buildMessages(
             F,
@@ -101,19 +89,19 @@ class FurnitureChatTests {
             "content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":"Dodaję korpus i półki."},
             {"type":"tool_use","id":"toolu_a","name":"add_carcass","input":{"roles":["top","bottom"]}},
             {"type":"tool_use","id":"toolu_b","name":"set_furniture_size","input":{"width":900}}]}"""
-        val transport = FakeTransport(ArrayDeque(listOf(answer)))
+        val transport = FakeOpenRouter.queue(ArrayDeque(listOf(answer)))
         val r = service(dir, transport).chat(F, PlanChatRequest(listOf(ChatTurn("user", text = "Szafka 90 cm", context = json(mapOf("x" to 1))))))
         assertEquals(listOf("thinking", "text", "tool_use", "tool_use"), r.content.map { it["type"] })
         val body = mapper.readTree(transport.requests[0])
         assertTrue(body.path("system").asText().startsWith("You are the furniture assistant"))
-        assertEquals(31, body.path("tools").size())
+        assertEquals(32, body.path("tools").size())
         assertNull(body.path("tools").firstOrNull { it.path("strict").asBoolean(false) }, "no strict tools (the limits of strict schemas)")
-        assertEquals("claude-opus-5-5", body.path("model").asText())
+        assertEquals(TestAi.MODEL, body.path("model").asText())
     }
 
     @Test
     fun `a long conversation - only the latest state whole, older long results cut, the catalog once, cache breakpoints on stable history`(@TempDir dir: Path) {
-        val s = service(dir, FakeTransport(ArrayDeque()))
+        val s = service(dir, FakeOpenRouter.queue(ArrayDeque()))
         val state = { n: Int -> json(mapOf("name" to "Szafa $n", "boards" to (1..50).map { mapOf("id" to "board-$it", "width" to 600 + n) })) }
         val call = { id: String -> ChatTurn("assistant", content = listOf(
             json(mapOf("type" to "thinking", "thinking" to "", "signature" to "c2ln")),
@@ -168,30 +156,22 @@ class FurnitureChatTests {
 
     @Test
     fun `a thinking block bound to a different conversation - the request is sent once more with drop_block`(@TempDir dir: Path) {
-        val sent = mutableListOf<Pair<String, Map<String, String>>>()
         val answers = ArrayDeque(listOf(
             400 to """{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."}}""",
             200 to """{"model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Gotowe."}]}""",
         ))
-        val transport = object : ClaudeTransport {
-            override fun send(method: String, path: String, apiKey: String, json: String?) = send(method, path, apiKey, json, emptyMap())
-            override fun send(method: String, path: String, apiKey: String, json: String?, headers: Map<String, String>): ClaudeTransport.Response {
-                sent += (json ?: "") to headers
-                val (status, body) = answers.removeFirst()
-                return ClaudeTransport.Response(status, body, null)
-            }
-        }
+        val transport = FakeOpenRouter.queued(answers)
         val r = service(dir, transport).chat(F, PlanChatRequest(listOf(ChatTurn("user", text = "Reset", context = json(mapOf("name" to "Szafa"))))))
         assertEquals("Gotowe.", r.content.single()["text"])
-        assertEquals(2, sent.size)
-        assertTrue(sent[0].second.isEmpty() && mapper.readTree(sent[0].first).path("thinking").isMissingNode)
-        assertEquals(AssistantChatService.THINKING_BINDING_BETA, sent[1].second["anthropic-beta"])
-        val thinking = mapper.readTree(sent[1].first).path("thinking")
+        assertEquals(2, transport.requests.size)
+        assertTrue(transport.headers[0].isEmpty() && mapper.readTree(transport.requests[0]).path("thinking").isMissingNode)
+        assertEquals(AssistantChatService.THINKING_BINDING_BETA, transport.headers[1]["anthropic-beta"])
+        val thinking = mapper.readTree(transport.requests[1]).path("thinking")
         assertEquals("adaptive", thinking.path("type").asText())
         assertEquals("drop_block", thinking.path("block_binding").path("prefix_mismatch_behavior").asText())
         // another 400 is not retried
         val other = ArrayDeque(listOf(400 to """{"error":{"message":"messages: bad"}}"""))
-        val t2 = ClaudeTransport { _, _, _, _ -> other.removeFirst().let { ClaudeTransport.Response(it.first, it.second, null) } }
+        val t2 = FakeOpenRouter.queued(other)
         assertThrows<AiApiException> { service(dir, t2).chat(F, PlanChatRequest(listOf(ChatTurn("user", text = "x", context = json(mapOf("a" to 1)))))) }
     }
 }

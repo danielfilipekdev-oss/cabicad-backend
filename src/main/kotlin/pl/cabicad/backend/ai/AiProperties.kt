@@ -3,19 +3,13 @@ package pl.cabicad.backend.ai
 import org.springframework.boot.context.properties.ConfigurationProperties
 
 /**
- * `cabicad.ai.*` – the model APIs used by the AI features: the Claude API (Messages API, Anthropic directly) and
- * OpenRouter (any model, `openrouter.*`); `cabicad.data-dir` – where the encrypted API keys and the AI settings are kept.
+ * `cabicad.ai.*` – the AI features: all the models (the assistants, the screening of the files, the visualisations)
+ * through OpenRouter (`openrouter.*`); `cabicad.data-dir` – where the encrypted API keys and the AI settings are kept.
  */
 @ConfigurationProperties(prefix = "cabicad.ai")
 data class AiProperties(
-    /** Base URL of the Claude API (a mock server in tests). */
-    val baseUrl: String = "https://api.anthropic.com",
-    /** `anthropic-version` header. */
-    val apiVersion: String = "2026-10-21",
     /** Timeout of one API call [s] – reading a large PDF and thinking (up to 16 000 tokens) take a while. */
     val timeoutSeconds: Long = 600,
-    /** Model of the injection screening of attachments (fast and cheap) – Anthropic directly. */
-    val screeningModel: String = "claude-haiku-5-5",
     /**
      * The AI endpoints (they spend the owner's API credits) answer only requests from this computer (loopback; the
      * Vite proxy in dev). Set to true when the backend runs on another machine behind your own access control.

@@ -13,8 +13,8 @@ import java.util.Base64
 /**
  * The base context of the assistants (`plan`, `furniture`, `room`): text and reference files put at the start of every
  * conversation – and of the visualisations (`render`): put into every image's request. A new file is screened for
- * prompt injection (a suspected one stays off until the user switches it on) and – for an assistant – its tokens are
- * counted. Only from this computer, like the other AI endpoints (`AiConfig`).
+ * prompt injection (a suspected one stays off until the user switches it on). Only from this computer, like the other
+ * AI endpoints (`AiConfig`).
  */
 @RestController
 @RequestMapping("/api/settings/ai/context")
@@ -34,13 +34,7 @@ class AiContextController(private val contexts: AiContextService, private val ch
     fun addFile(@PathVariable assistant: String, @RequestBody request: FileRequest): ContextFile {
         val bytes = runCatching { Base64.getDecoder().decode(request.data) }.getOrElse { throw AiRequestException("Zły format pliku.") }
         contexts.checkNewFile(assistant, request.name, request.mediaType, bytes)
-        if (assistant == AiContextService.RENDER) {
-            // an image model: no tokens to count; screened also when only the visualisations are set up
-            return contexts.addFile(assistant, request.name, request.mediaType, bytes, chat.screenRenderContextFile(request.name, request.mediaType, bytes), null)
-        }
-        val screening = chat.screenContextFile(request.name, request.mediaType, bytes)
-        val tokens = chat.countContextTokens(request.name, request.mediaType, bytes)
-        return contexts.addFile(assistant, request.name, request.mediaType, bytes, screening, tokens)
+        return contexts.addFile(assistant, request.name, request.mediaType, bytes, chat.screenContextFile(request.name, request.mediaType, bytes))
     }
 
     @PutMapping("/{assistant}/files/{id}")

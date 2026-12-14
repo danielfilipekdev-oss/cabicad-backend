@@ -25,20 +25,19 @@ class AiControllersTests(@Autowired private val mockMvc: MockMvc) {
         fun props(registry: DynamicPropertyRegistry) {
             registry.add("cabicad.data-dir") { dir.toString() }
             // no network in tests: an address that refuses connections
-            registry.add("cabicad.ai.base-url") { "http://127.0.0.1:9" }
             registry.add("cabicad.ai.openrouter.base-url") { "http://127.0.0.1:9" }
         }
     }
 
     @Test
-    fun `settings - no key at first, saved key is never returned, plan chat needs the key`() {
+    fun `settings - OpenRouter only, no key at first, the saved key never returned, the chats need it, the list and the test answer with a message`() {
         mockMvc.get("/api/settings/ai").andExpect {
             status { isOk() }
-            jsonPath("$.apiKeyConfigured") { value(false) }
-            jsonPath("$.availableModels[0].id") { value("claude-sonnet-5-5") }
-            jsonPath("$.availableModels[0].pricing.base.input") { value(2.0) }
-            jsonPath("$.availableModels[2].pricing.longContextAbove") { value(100000) }
-            jsonPath("$.pricesAsOf") { value(AiModels.PRICES_AS_OF) }
+            jsonPath("$.openRouterKey.configured") { value(false) }
+            jsonPath("$.openRouterModel") { value(AiSettingsService.OPENROUTER_DEFAULT_MODEL) }
+            jsonPath("$.provider") { doesNotExist() }
+            jsonPath("$.availableModels") { doesNotExist() }
+            jsonPath("$.apiKeyHint") { doesNotExist() }
         }
         mockMvc.post("/api/ai/plan-chat") {
             contentType = MediaType.APPLICATION_JSON
@@ -47,25 +46,46 @@ class AiControllersTests(@Autowired private val mockMvc: MockMvc) {
             status { isConflict() }
             jsonPath("$.code") { value("not-configured") }
         }
+        // the fields of the former direct Claude API are ignored
         mockMvc.put("/api/settings/ai") {
             contentType = MediaType.APPLICATION_JSON
-            content = """{"enabled":true,"model":"claude-sonnet-5-5","apiKey":"sk-ant-api03-secret-value-abcd"}"""
+            content = """{"enabled":true,"model":"claude-sonnet-5-5","provider":"anthropic","apiKey":"sk-ant-api03-secret-value-abcd","openRouterModel":"openai/gpt-6.2-sol","openRouterApiKey":"sk-or-v1-secret-value-wxyz0000"}"""
         }.andExpect {
             status { isOk() }
-            jsonPath("$.apiKeyHint") { value("sk-ant-…abcd") }
+            jsonPath("$.openRouterModel") { value("openai/gpt-6.2-sol") }
+            jsonPath("$.openRouterKey.hint") { value("sk-or-…0000") }
+            jsonPath("$.openRouterKey.configured") { value(true) }
+            jsonPath("$.openRouterApiKey") { doesNotExist() }
             jsonPath("$.apiKey") { doesNotExist() }
         }
-        // no connection to the API → 502 with a message
+        mockMvc.get("/api/settings/ai/openrouter/models").andExpect {
+            status { isBadGateway() }
+            jsonPath("$.message") { value(org.hamcrest.Matchers.containsString("OpenRouter")) }
+        }
+        mockMvc.post("/api/settings/ai/test") {
+            contentType = MediaType.APPLICATION_JSON
+            content = "{}"
+        }.andExpect {
+            status { isOk() }
+            jsonPath("$.ok") { value(false) }
+            jsonPath("$.message") { value(org.hamcrest.Matchers.containsString("OpenRouter")) }
+        }
+        // no connection to OpenRouter → 502 with a message
         mockMvc.post("/api/ai/plan-chat") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"turns":[{"role":"user","text":"Pokój 4 na 3 m"}]}"""
         }.andExpect {
             status { isBadGateway() }
+            jsonPath("$.code") { value("api-0") }
             jsonPath("$.message") { exists() }
         }
         mockMvc.post("/api/ai/plan-chat") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"turns":[{"role":"assistant"}]}"""
+        }.andExpect { status { isBadRequest() } }
+        mockMvc.put("/api/settings/ai") {
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"enabled":true,"openRouterModel":"bad id"}"""
         }.andExpect { status { isBadRequest() } }
         // another computer of the network: refused (the endpoints spend the owner's credits)
         mockMvc.post("/api/ai/plan-chat") {
@@ -77,55 +97,10 @@ class AiControllersTests(@Autowired private val mockMvc: MockMvc) {
             jsonPath("$.code") { value("forbidden") }
         }
         mockMvc.get("/api/settings/ai") { with { it.remoteAddr = "10.0.0.7"; it } }.andExpect { status { isForbidden() } }
-        mockMvc.post("/api/settings/ai/test") {
-            contentType = MediaType.APPLICATION_JSON
-            content = "{}"
-        }.andExpect {
-            status { isOk() }
-            jsonPath("$.ok") { value(false) }
-        }
-    }
-
-    @Test
-    fun `OpenRouter - its key never returned, its model, the list and the test without a connection answer with a message`() {
+        // the key removed again (the other tests expect none)
         mockMvc.put("/api/settings/ai") {
             contentType = MediaType.APPLICATION_JSON
-            content = """{"enabled":true,"model":"claude-sonnet-5-5","provider":"openrouter","openRouterModel":"openai/gpt-6.2-sol","openRouterApiKey":"sk-or-v1-secret-value-wxyz0000"}"""
-        }.andExpect {
-            status { isOk() }
-            jsonPath("$.provider") { value("openrouter") }
-            jsonPath("$.activeModel") { value("openai/gpt-6.2-sol") }
-            jsonPath("$.openRouterKey.hint") { value("sk-or-…0000") }
-            jsonPath("$.apiKeyConfigured") { value(true) }
-            jsonPath("$.openRouterApiKey") { doesNotExist() }
-        }
-        mockMvc.get("/api/settings/ai/openrouter/models").andExpect {
-            status { isBadGateway() }
-            jsonPath("$.message") { value(org.hamcrest.Matchers.containsString("OpenRouter")) }
-        }
-        mockMvc.post("/api/settings/ai/test") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"provider":"openrouter"}"""
-        }.andExpect {
-            status { isOk() }
-            jsonPath("$.ok") { value(false) }
-            jsonPath("$.message") { value(org.hamcrest.Matchers.containsString("OpenRouter")) }
-        }
-        mockMvc.post("/api/ai/plan-chat") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"turns":[{"role":"user","text":"Pokój 4 na 3 m"}]}"""
-        }.andExpect {
-            status { isBadGateway() }
-            jsonPath("$.code") { value("api-0") }
-        }
-        mockMvc.put("/api/settings/ai") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"enabled":true,"model":"claude-sonnet-5-5","provider":"openrouter","openRouterModel":"bad id"}"""
-        }.andExpect { status { isBadRequest() } }
-        // back to Claude directly, without the OpenRouter key (the other tests expect it)
-        mockMvc.put("/api/settings/ai") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"enabled":true,"model":"claude-sonnet-5-5","provider":"anthropic","openRouterApiKey":""}"""
+            content = """{"enabled":true,"openRouterApiKey":""}"""
         }.andExpect {
             status { isOk() }
             jsonPath("$.openRouterKey.configured") { value(false) }

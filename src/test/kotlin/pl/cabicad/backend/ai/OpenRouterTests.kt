@@ -87,37 +87,8 @@ class OpenRouterTests {
     }
 
     private fun setup(dir: Path, model: String, api: Api): Pair<AssistantChatService, AiSettingsService> {
-        val settings = AiSettingsService(SecretCipher(dir.toString(), ""), mapper, dir.toString(), "", "")
-        settings.update(true, "claude-sonnet-5-5", null, AiSettingsService.OPENROUTER, model, "sk-or-v1-test-key-0123456789abcd", true)
-        val properties = AiProperties()
-        val orClient = OpenRouterClient(api, mapper)
-        val claude = ClaudeClient({ _, _, _, _ -> error("the Claude API is not used") }, mapper)
-        val connections = ModelConnections(claude, orClient, OpenRouterModels(orClient, properties), mapper, properties)
-        return AssistantChatService(settings, claude, mapper, properties, AiContextService(mapper, dir.toString()), connections) to settings
-    }
-
-    @Test
-    fun `settings - the OpenRouter key encrypted with a hint, its model, the Claude settings untouched`(@TempDir dir: Path) {
-        val s = AiSettingsService(SecretCipher(dir.toString(), ""), mapper, dir.toString(), "", "")
-        s.update(true, "claude-opus-5-5", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz-1234")
-        val view = s.update(true, "claude-opus-5-5", null, "openrouter", "openai/gpt-6.2-sol", "sk-or-v1-abcdefghijklmnopqrstuvwxyz-9876", false)
-        assertEquals("openrouter", view.provider)
-        assertEquals("openai/gpt-6.2-sol", view.activeModel)
-        assertEquals("sk-or-…9876", view.openRouterKey.hint)
-        assertEquals("sk-ant-…1234", view.apiKeyHint)
-        assertEquals("claude-opus-5-5", view.model)
-        assertFalse(view.openRouterNoDataCollection)
-        assertFalse(Files.readString(dir.resolve("ai-settings.json")).contains("abcdefghijklmnop"), "no key in plain text")
-        assertEquals(AiSettingsService.AiConfig("sk-or-v1-abcdefghijklmnopqrstuvwxyz-9876", "openai/gpt-6.2-sol", "openrouter", false), s.requireReady())
-        // back to Claude directly: its key and model as they were
-        assertEquals(AiSettingsService.AiConfig("sk-ant-api03-abcdefghijklmnopqrstuvwxyz-1234", "claude-opus-5-5"), s.update(true, "claude-opus-5-5", null, "anthropic").let { s.requireReady() })
-        assertThrows<AiRequestException> { s.update(true, "claude-opus-5-5", null, "openrouter", "not a model id") }
-        assertThrows<AiRequestException> { s.update(true, "claude-opus-5-5", null, "gemini") }
-        s.update(true, "claude-opus-5-5", null, "openrouter", openRouterApiKey = "")
-        assertThrows<AiNotConfiguredException> { s.requireReady() }
-        // from the environment
-        val env = AiSettingsService(SecretCipher(dir.toString(), ""), mapper, dir.resolve("other").toString(), "", "sk-or-v1-from-environment-5555")
-        assertEquals(AiSettingsService.KeySource.ENVIRONMENT, env.view().openRouterKey.source)
+        val settings = TestAi.settings(dir, mapper, model)
+        return TestAi.service(dir, mapper, api, settings = settings) to settings
     }
 
     @Test
@@ -232,7 +203,7 @@ class OpenRouterTests {
         val names = call.path("tools").map { it.path("function").path("name").asText() }
         assertTrue("load_furniture_tools" in names && "furniture_set_legs" in names)
         assertFalse(call.toString().contains("defer_loading"))
-        assertEquals("sk-or-v1-test-key-0123456789abcd", api.keys.last())
+        assertEquals(TestAi.KEY, api.keys.last())
         assertEquals(listOf("reasoning", "text", "tool_use"), first.content.map { it["type"] })
         assertEquals(0.01, first.usage.cost!!.total, 1e-9)
         // the next message: the loader answered with a sentence, the reasoning goes back with the call
@@ -281,28 +252,23 @@ class OpenRouterTests {
         assertEquals("/v1/messages", sc.second)
         assertEquals("anthropic/claude-haiku-5", sc.third!!.path("model").asText())
         assertNotNull(verdict.usage?.cost)
-        // no token count without the Claude API
-        assertNull(s.countContextTokens("a.pdf", "application/pdf", "%PDF".toByteArray()))
     }
 
     @Test
-    fun `the visualisations' base context - a file screened by Haiku through OpenRouter when only the visualisations are set up`(@TempDir dir: Path) {
+    fun `the visualisations' base context - a file screened by Haiku through OpenRouter, refused with AI off`(@TempDir dir: Path) {
         val screen = """{"model":"anthropic/claude-haiku-5","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":10},
             "content":[{"type":"text","text":"{\"injection_suspected\":true,\"reason\":\"polecenie w obrazie\"}"}]}"""
         val api = Api { _, path, json -> if (path.startsWith("/v1/models")) 200 to catalog else if (json != null && json.contains("output_config")) 200 to screen else 500 to "{}" }
-        val (s, settings) = setup(dir, "anthropic/claude-sonnet-5.5", api)
-        // the chats to Anthropic without its key; the OpenRouter key for the images
-        settings.update(true, "claude-sonnet-5-5", null, AiSettingsService.ANTHROPIC, null, null, true)
-        assertThrows<AiNotConfiguredException> { s.screenContextFile("a.png", "image/png", pdf.toByteArray()) }
-        val verdict = s.screenRenderContextFile("styl.png", "image/png", byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte()))
+        val (s, settings) = setup(dir, "openai/gpt-6.2-sol", api)
+        val verdict = s.screenContextFile("styl.png", "image/png", byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte()))
         assertTrue(verdict.suspected)
         assertEquals("polecenie w obrazie", verdict.reason)
         val call = api.calls.last { it.third?.has("output_config") == true }
         assertEquals("anthropic/claude-haiku-5", call.third!!.path("model").asText())
-        assertEquals("sk-or-v1-test-key-0123456789abcd", api.keys.last())
-        // AI off: refused like the assistants' files
-        settings.update(false, "claude-sonnet-5-5", null)
-        assertThrows<AiNotConfiguredException> { s.screenRenderContextFile("styl.png", "image/png", byteArrayOf(1)) }
+        assertEquals(TestAi.KEY, api.keys.last())
+        // AI off: refused
+        settings.update(false)
+        assertThrows<AiNotConfiguredException> { s.screenContextFile("styl.png", "image/png", byteArrayOf(1)) }
     }
 
     @Test

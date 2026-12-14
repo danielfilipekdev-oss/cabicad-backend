@@ -16,7 +16,7 @@ data class ContextFile(
     val name: String,
     val mediaType: String,
     val size: Long,
-    /** Tokens of the file in a request (the free count_tokens endpoint), null when it could not be counted. */
+    /** Tokens of the file in a request – counted only for files added before OpenRouter was the only provider; null for the others. */
     val tokens: Int? = null,
     /** The injection screening at upload (a fast model). */
     val suspected: Boolean = false,
@@ -84,7 +84,7 @@ class AiContextService(private val mapper: ObjectMapper, @Value("\${cabicad.data
         }
     }
 
-    fun addFile(assistant: String, name: String, mediaType: String, bytes: ByteArray, screening: ScreenResult, tokens: Int?): ContextFile {
+    fun addFile(assistant: String, name: String, mediaType: String, bytes: ByteArray, screening: ScreenResult): ContextFile {
         val a = checked(assistant)
         checkNewFile(a, name, mediaType, bytes)
         val f = ContextFile(
@@ -92,7 +92,6 @@ class AiContextService(private val mapper: ObjectMapper, @Value("\${cabicad.data
             name = name.trim(),
             mediaType = mediaType,
             size = bytes.size.toLong(),
-            tokens = tokens,
             suspected = screening.suspected,
             reason = screening.reason,
             enabled = !screening.suspected,

@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.slf4j.LoggerFactory
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
 import org.springframework.stereotype.Service
 
 /**
@@ -67,37 +66,31 @@ data class AssistantProfile(
     val catalogIntro: String = "",
     val maxCatalogJson: Int = 200_000,
     /**
-     * Tools loaded on demand (`defer_loading` – the tool search mechanism of the API): their definitions are not in the
-     * prompt until a [toolLoaders] call loads them (its result lists them as `tool_reference` blocks, which the API
-     * expands in place – the cached prefix stays the same). They are client tools like the others.
+     * Tools the prompts present as "loaded" by a [toolLoaders] call. They go with the others in every request (as
+     * ordinary client tools); a loader's result only says they are available.
      */
     val deferredTools: List<Map<String, Any>> = emptyList(),
-    /** Client tools whose result is the list of the deferred tools, whatever the frontend answers. */
+    /** Client tools whose result says the deferred tools are available, whatever the frontend answers. */
     val toolLoaders: Set<String> = emptySet(),
     /** Other assistants whose base-context TEXT comes too (the room assistant designs furniture: the furniture assistant's guidance). */
     val alsoBaseContextTextOf: List<String> = emptyList(),
 )
+
+/** A cost in USD of the tokens of one or more API calls (what OpenRouter charged, split by the model's prices). */
+data class ChatCost(val input: Double, val cacheWrite: Double, val cacheRead: Double, val output: Double) {
+    val total: Double get() = input + cacheWrite + cacheRead + output
+
+    operator fun plus(o: ChatCost) = ChatCost(input + o.input, cacheWrite + o.cacheWrite, cacheRead + o.cacheRead, output + o.output)
+}
 
 data class PlanChatUsage(
     val inputTokens: Int,
     val outputTokens: Int,
     val cacheReadTokens: Int,
     val cacheWriteTokens: Int,
-    /** Estimated from the prices in [AiModels] (each API call priced on its own), null for a model without prices. */
+    /** What OpenRouter charged (`openRouterUsage`), null for a model without prices. */
     val cost: ChatCost? = null,
 ) {
-    companion object {
-        /** The usage of one API response. */
-        fun of(tree: JsonNode, model: String): PlanChatUsage {
-            val u = tree.path("usage")
-            val input = u.path("input_tokens").asInt(0)
-            val output = u.path("output_tokens").asInt(0)
-            val read = u.path("cache_read_input_tokens").asInt(0)
-            val write = u.path("cache_creation_input_tokens").asInt(0)
-            return PlanChatUsage(input, output, read, write, ChatCost.of(tree.path("model").asText(model), input, output, read, write))
-        }
-    }
-
     operator fun plus(o: PlanChatUsage) = PlanChatUsage(
         inputTokens + o.inputTokens,
         outputTokens + o.outputTokens,
@@ -126,36 +119,21 @@ data class ScreenResult(val suspected: Boolean, val reason: String, val usage: P
  * go into `tool_result` blocks of `read_attachment` (an exchange added before the user's message), the state of the
  * application is JSON with `<` and `>` escaped, the model can only answer and call the profile's tools, which the
  * frontend runs. Automatic prompt caching keeps the repeated files cheap. The request goes to the model of the
- * settings through a [ModelConnection] (the Claude API, or OpenRouter – any model).
+ * settings through OpenRouter ([ModelConnection]).
  */
 @Service
 class AssistantChatService(
     private val settings: AiSettingsService,
-    private val client: ClaudeClient,
     private val mapper: ObjectMapper,
-    private val properties: AiProperties,
     private val contexts: AiContextService,
-    private val connections: ModelConnections = ModelConnections(
-        client,
-        OpenRouterClient({ _, _, _, _, _ -> throw AiApiException(0, "OpenRouter nie jest skonfigurowany.") }, mapper),
-        OpenRouterModels(OpenRouterClient({ _, _, _, _, _ -> throw AiApiException(0, "OpenRouter nie jest skonfigurowany.") }, mapper), properties),
-        mapper,
-        properties,
-    ),
+    private val connections: ModelConnections,
 ) {
     private val log = LoggerFactory.getLogger(AssistantChatService::class.java)
-
-    /**
-     * Deferred tools (`defer_loading` + `tool_reference`) accepted by the API. Off for good (until a restart) once the
-     * API refuses them – then the deferred tools are ordinary tools and a loader answers with a sentence.
-     */
-    private val deferredSupported = AtomicBoolean(true)
 
     fun chat(profile: AssistantProfile, request: PlanChatRequest): PlanChatResponse {
         val config = settings.requireReady()
         val connection = connections.forChat(config)
-        var deferred = deferredSupported.get() && profile.deferredTools.isNotEmpty() && connection.deferredTools
-        var built = buildMessages(profile, request, deferred)
+        val built = buildMessages(profile, request)
         // the exchanges added here (files asked for again) – after the turns of the frontend
         val extra = mutableListOf<Map<String, Any?>>()
         var usage = PlanChatUsage(0, 0, 0, 0, ChatCost(0.0, 0.0, 0.0, 0.0))
@@ -166,7 +144,7 @@ class AssistantChatService(
             var attempts = 0
             while (true) {
                 val messages = (built.messages + extra).let { if (noThinking) withoutBlocks(mapOf("messages" to it), THINKING)["messages"] as List<Map<String, Any?>> else it }
-                val body = requestBody(profile, connection.model, messages, deferred)
+                val body = requestBody(profile, connection.model, messages)
                 try {
                     return if (dropBlocks) connection.create(withDropBlock(body), listOf(THINKING_BINDING_BETA)) else connection.create(body)
                 } catch (e: AiApiException) {
@@ -184,13 +162,6 @@ class AssistantChatService(
                         !noThinking && message.contains("signature", ignoreCase = true) && message.contains("thinking", ignoreCase = true) -> {
                             log.warn("Podpis bloku myślenia nie pasuje (inny model?) – ponawiam bez bloków myślenia: {}", message)
                             noThinking = true
-                        }
-                        // the deferred tools refused: from now on ordinary tools (all in the prompt)
-                        deferred && DEFER_REFUSED.any { message.contains(it, ignoreCase = true) } -> {
-                            log.warn("API odrzuciło narzędzia ładowane na żądanie – wszystkie narzędzia w prompcie: {}", message)
-                            deferredSupported.set(false)
-                            deferred = false
-                            built = buildMessages(profile, request, false)
                         }
                         else -> throw e
                     }
@@ -243,33 +214,8 @@ class AssistantChatService(
     fun screenContextFile(name: String, mediaType: String, bytes: ByteArray): ScreenResult =
         screenChecked(ChatAttachment("ctx", name, mediaType, Base64.getEncoder().encodeToString(bytes), "base_context"))
 
-    /**
-     * A file of the visualisations' base context: screened like the assistants' files; when only the visualisations
-     * are set up (an OpenRouter key, the assistants without theirs) – by Claude Haiku through OpenRouter with that key.
-     */
-    fun screenRenderContextFile(name: String, mediaType: String, bytes: ByteArray): ScreenResult {
-        val config = runCatching { settings.requireReady() }.getOrNull()
-            ?: settings.requireImageReady().let { AiSettingsService.AiConfig(it.apiKey, "", AiSettingsService.OPENROUTER, it.noDataCollection) }
-        return screenChecked(ChatAttachment("ctx", name, mediaType, Base64.getEncoder().encodeToString(bytes), "base_context"), config)
-    }
-
-    /**
-     * Tokens of a base-context file in a request (the free count_tokens endpoint of the Claude API), or null when they
-     * could not be counted (OpenRouter has no such endpoint).
-     */
-    fun countContextTokens(name: String, mediaType: String, bytes: ByteArray): Int? = runCatching {
-        val config = settings.requireReady()
-        if (config.openRouter) return null
-        val att = ChatAttachment("ctx", name, mediaType, Base64.getEncoder().encodeToString(bytes), "base_context")
-        val count = { content: List<Map<String, Any?>> ->
-            client.countTokens(config.apiKey, mapOf("model" to config.model, "messages" to listOf(mapOf("role" to "user", "content" to content))))
-        }
-        val text = mapOf("type" to "text", "text" to ".")
-        maxOf(0, count(listOf(fileBlock(att), text)) - count(listOf(text)))
-    }.onFailure { log.info("Nie udało się policzyć tokenów pliku kontekstu: {}", it.message) }.getOrNull()
-
-    private fun screenChecked(att: ChatAttachment, config: AiSettingsService.AiConfig = settings.requireReady()): ScreenResult {
-        val connection = connections.forScreening(config)
+    private fun screenChecked(att: ChatAttachment): ScreenResult {
+        val connection = connections.forScreening(settings.requireReady())
         val body = linkedMapOf<String, Any?>(
             "model" to connection.model,
             "max_tokens" to SCREEN_MAX_TOKENS,
@@ -292,12 +238,11 @@ class AssistantChatService(
 
     data class Built(val messages: List<Map<String, Any?>>, val attachments: Map<String, ChatAttachment>)
 
-    /** `deferred`: the profile's deferred tools with `defer_loading` (else as ordinary tools – see [deferredSupported]). */
-    fun requestBody(profile: AssistantProfile, model: String, messages: List<Map<String, Any?>>, deferred: Boolean = true) = linkedMapOf<String, Any?>(
+    fun requestBody(profile: AssistantProfile, model: String, messages: List<Map<String, Any?>>) = linkedMapOf<String, Any?>(
         "model" to model,
         "max_tokens" to profile.maxTokens,
         "system" to profile.system,
-        "tools" to profile.tools + profile.deferredTools.map { if (deferred) it + ("defer_loading" to true) else it },
+        "tools" to profile.tools + profile.deferredTools,
         "messages" to messages,
         // automatic caching: the conversation (with its files) is a growing prefix
         "cache_control" to mapOf("type" to "ephemeral"),
@@ -306,11 +251,8 @@ class AssistantChatService(
     private fun withDropBlock(body: Map<String, Any?>): Map<String, Any?> =
         body + ("thinking" to mapOf("type" to "adaptive", "block_binding" to mapOf("prefix_mismatch_behavior" to "drop_block")))
 
-    /**
-     * Checks the turns and turns them into Messages API messages. `deferred`: a loader's result lists the deferred
-     * tools as `tool_reference` blocks (else a sentence – they are ordinary tools then).
-     */
-    fun buildMessages(profile: AssistantProfile, request: PlanChatRequest, deferred: Boolean = true): Built {
+    /** Checks the turns and turns them into Messages API messages. */
+    fun buildMessages(profile: AssistantProfile, request: PlanChatRequest): Built {
         val turns = request.turns
         if (turns.isEmpty()) throw AiRequestException("Pusta rozmowa.")
         if (turns.size > profile.maxTurns) throw AiRequestException("Rozmowa jest za długa (najwyżej ${profile.maxTurns} wiadomości). Zacznij nową.")
@@ -361,7 +303,7 @@ class AssistantChatService(
             val pre = previousToolUses.map { (id, name) ->
                 val r = results[id] ?: ChatToolResult(id, false, profile.missingResult)
                 if (profile.rawToolResults && r.message.length > profile.maxToolResult) throw AiRequestException("Za duży wynik narzędzia.")
-                if (name in profile.toolLoaders) return@map loaderResult(profile, id, deferred)
+                if (name in profile.toolLoaders) return@map loaderResult(profile, id)
                 mapOf(
                     "type" to "tool_result",
                     "tool_use_id" to id,
@@ -424,16 +366,11 @@ class AssistantChatService(
         return Built(out, attachments)
     }
 
-    /**
-     * The result of a loader of the deferred tools: their names as `tool_reference` blocks (only them – the documented
-     * form of a tool search result made by the client); the API puts their definitions there. Without deferred tools
-     * (refused by the API): a sentence – they are ordinary tools of the request then.
-     */
-    private fun loaderResult(profile: AssistantProfile, toolUseId: String, deferred: Boolean): Map<String, Any?> = mapOf(
+    /** The result of a loader of the deferred tools: a sentence – they are ordinary tools of every request. */
+    private fun loaderResult(profile: AssistantProfile, toolUseId: String): Map<String, Any?> = mapOf(
         "type" to "tool_result",
         "tool_use_id" to toolUseId,
-        "content" to if (deferred) profile.deferredTools.map { mapOf("type" to "tool_reference", "tool_name" to it["name"]) }
-        else "Te narzędzia są już dostępne: ${profile.deferredTools.joinToString(", ") { it["name"] as String }}.",
+        "content" to "Te narzędzia są już dostępne: ${profile.deferredTools.joinToString(", ") { it["name"] as String }}.",
     )
 
     @Suppress("UNCHECKED_CAST")
@@ -478,13 +415,10 @@ class AssistantChatService(
     private fun withCacheBreak(message: Map<String, Any?>): Map<String, Any?> {
         @Suppress("UNCHECKED_CAST")
         val content = message["content"] as List<Map<String, Any?>>
-        val at = content.indexOfLast { it["type"] in CACHEABLE && !(it["type"] == "text" && (it["text"] as? String).isNullOrEmpty()) && !isToolReferences(it) }
+        val at = content.indexOfLast { it["type"] in CACHEABLE && !(it["type"] == "text" && (it["text"] as? String).isNullOrEmpty())  }
         if (at < 0) return message
         return message + ("content" to content.mapIndexed { i, b -> if (i == at) b + ("cache_control" to mapOf("type" to "ephemeral")) else b })
     }
-
-    /** A loader's result (`tool_reference` blocks) – no breakpoint on it (the API expands it into tool definitions). */
-    private fun isToolReferences(block: Map<String, Any?>) = (block["content"] as? List<*>)?.any { (it as? Map<*, *>)?.get("type") == "tool_reference" } == true
 
     /** The catalog of the profile as a block at the start of the conversation, JSON with `<` / `>` escaped. */
     private fun catalogBlock(profile: AssistantProfile, catalog: JsonNode?): Map<String, Any?>? {
@@ -640,8 +574,6 @@ class AssistantChatService(
             "furniture" to "Z kontekstu bazowego asystenta mebla (wskazówki do projektowania mebli – stosuj je, gdy projektujesz lub zmieniasz meble):",
             "plan" to "Z kontekstu bazowego asystenta rzutu (wskazówki do rzutów pomieszczeń):",
         )
-        /** Parts of an API error that refuses the deferred tools (`defer_loading`, `tool_reference`). */
-        val DEFER_REFUSED = listOf("tool_reference", "defer_loading", "tool reference", "deferred")
         /** `thinking.block_binding` – what the API does with thinking blocks that do not fit the history. */
         const val THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
         /**

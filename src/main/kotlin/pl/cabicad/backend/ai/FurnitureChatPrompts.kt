@@ -49,8 +49,26 @@ object FurnitureChatPrompts {
           copy_drawer_stack repeats a stack in other sections; set_drawer_drilling sets how the runners, the fronts and
           the fronts of metal boxes are fixed (for all the drawers).
         - Sliding doors cover sections like a front (`catalog.sliding_systems`). Legs lift the carcass (with
-          keep_carcass the furniture grows by the leg height). Blendy (filler strips) stand at the left / right / top /
+          keep_carcass the furniture grows by the leg height); `legs.leg` / `legs.plate` in the state are the leg's
+          dimensions and its mounting plate (nasada) – round or square with 4 screw holes (round: its diameter, the
+          diameter of the circle of the holes and their turn, 0° = one hole at the front; square: its side and the holes'
+          distance from the centre on the diagonals, not turned). When the user names their legs or attaches a leg's
+          technical drawing / product card, read its dimensions (height and adjustment range, column, foot, the plate:
+          shape, diameter / side, the holes – the diameter of their circle or their distance from the centre, plate
+          thickness; a square plate's hole spacing along a side s → distance from the centre s/√2) and set them all in
+          ONE set_legs (the closest type + name, column_*, foot_*, height_min / height_max, plate_*); say what you read
+          and what you assumed, and ask only for a missing dimension that changes the holes. Blendy (filler strips) stand at the left / right / top /
           bottom wall in the plane of the fronts.
+        - Handles (uchwyty, rączki, gałki) are fittings of the fronts – not boards and not 3D models: set_handles sets a
+          default for the doors and flaps, one for the drawer fronts, and single fronts with their own handle or none
+          (`handles` in the state: the defaults and every front with its `free_edge`). A handle stands along the FREE
+          edge of its front – opposite the hinges (a door hinged on the right ("ltr") has it at its left edge; the leaves
+          of a double front at the edges where they meet; a drawer and a flap falling down at the top edge) – at its
+          start / middle / end (a vertical edge: top / middle / bottom), along_offset mm from that end and from_edge mm
+          from the edge (or centred). "The upper door with the handle at the bottom, the lower one at the top" = own
+          handles: along "end" on the upper leaf, "start" on the lower one. A drawer opened by a push (TIP-ON, Push to
+          open, Tipmatic) takes no default handle. Handles are drawn in the scene and the visualisations, drilled into
+          the front (Ø5 through for a bar / knob) and listed for the order.
         - Materials: board models (id and available thicknesses). `catalog.board_models` lists the base boards (all the
           boards while the catalog is small); the producers' decors (Egger…) – hundreds of them – are found with
           find_in_catalog by the decor code or name (e.g. "H1386", "casella"). Finishes are inherited: the furniture →
@@ -388,12 +406,34 @@ object FurnitureChatPrompts {
         ),
         tool(
             "set_legs",
-            "Furniture legs on (with the type / height) or off.",
+            "Furniture legs on (with the type / height / the leg's own dimensions / mounting plate) or off. Any leg can be described: " +
+                "pick the closest type, then its own dimensions (name, column, foot, height range, plate thickness, material – " +
+                "body_reset = the type's again) and the mounting plate (nasada) screwed under the board: round (diameter, diameter " +
+                "of the circle of its 4 holes, their turn) or square (side, distance of the 4 holes from the centre on the diagonals – " +
+                "never turned). Omitted options keep the current values (the type's by default). Without height: the current one, " +
+                "moved into the leg's range.",
             mapOf(
                 "enabled" to prop("boolean", "true = legs, false = none."),
                 "type" to prop("string", "Leg type id (catalog.leg_types)."),
                 "height" to prop("number", "Leg height [mm] within the range of the type."),
                 "keep_carcass" to prop("boolean", "The furniture grows by the legs so the carcass keeps its height (default true)."),
+                "plate_shape" to enumProp(listOf("round", "square"), "Shape of the mounting plate."),
+                "plate_size" to prop("number", "Round: diameter of the plate; square: its side [mm]."),
+                "plate_holes" to prop("number", "Round: diameter of the circle of the 4 holes (rozstaw); square: distance of each hole from the centre [mm]."),
+                "plate_angle" to prop("number", "Round only: turn of the holes [°] – 0 = one hole at the front, two at the sides, one at the back; a turn moves the front hole to the right (seen from the front)."),
+                "plate_reset" to prop("boolean", "true = the plate of the leg kind again (the own plate is removed)."),
+                "name" to prop("string", "The leg's name on the order list (e.g. the product name and code from the user or the drawing)."),
+                "column_shape" to enumProp(listOf("kitchen", "round", "square", "tapered"), "kitchen = adjustable plastic leg (column with a foot under a plinth), round, square, tapered."),
+                "column_top" to prop("number", "Column diameter (square: side) at the top, under the plate [mm]; alone it sets a straight column."),
+                "column_bottom" to prop("number", "Column diameter (square: side) at the bottom [mm]."),
+                "foot_diameter" to prop("number", "Foot (stopka) diameter [mm]; 0 = none."),
+                "foot_height" to prop("number", "Foot height [mm]; 0 = none."),
+                "height_min" to prop("number", "Lowest height the leg can be set to [mm] (e.g. 87 for \"87–120 mm\")."),
+                "height_max" to prop("number", "Highest height the leg can be set to [mm]."),
+                "adjustable" to prop("boolean", "Adjustable (a foot screwed in / out – levelling)."),
+                "plate_thickness" to prop("number", "Thickness of the mounting plate [mm] (the screw pilot holes are as deep as the screw minus it)."),
+                "material" to enumProp(listOf("plastic", "chrome", "aluminium", "wood"), "Material / colour in the scene: plastic (black), chrome, aluminium, wood."),
+                "body_reset" to prop("boolean", "true = the dimensions of the leg type again (the own ones are removed)."),
             ),
             listOf("enabled"),
         ),
@@ -405,6 +445,30 @@ object FurnitureChatPrompts {
                 "size" to prop("number", "Width (left / right) or height (top / bottom) [mm]; 0 = remove."),
             ),
             listOf("side", "size"),
+        ),
+        tool(
+            "set_handles",
+            "Front handles (uchwyty, rączki, gałki – fittings on the doors, flaps and drawer fronts; NOT 3D models and not boards): " +
+                "the default handle of the doors and flaps (target \"doors\") or of the drawer fronts (target \"drawers\"), or the own handle of " +
+                "single fronts (fronts). kind \"none\" = no handle. Omitted options keep the current handle (or the usual sizes of the kind). " +
+                "The handle stands along the FREE edge of the front (opposite its hinges; a drawer and a flap falling down: the top edge) – " +
+                "see `handles.fronts[].free_edge` in the state. Give target or fronts.",
+            mapOf(
+                "target" to enumProp(listOf("doors", "drawers"), "The default handle of all doors and flaps / of all drawer fronts (fronts with their own handle keep it)."),
+                "fronts" to ids("Single fronts that get their own handle: ids of fronts (f… – all their leaves), of drawers (d… – the drawer front) or of front boards (b… or unique names)."),
+                "kind" to enumProp(listOf("bar", "knob", "edge", "recessed", "none"), "bar = reling / listwowy (a rod on two posts), knob = gałka, edge = krawędziowy (a profile on the free edge), recessed = wpuszczany (muszelka), none = no handle."),
+                "reset" to prop("boolean", "With fronts: they go back to the default handle (their own one is removed)."),
+                "length" to prop("number", "Bar / edge profile: length; knob / recessed: diameter [mm]."),
+                "spacing" to prop("number", "Bar: spacing of its two holes, centre to centre [mm] (e.g. 96, 128, 160, 192)."),
+                "thickness" to prop("number", "Bar: diameter of the rod; edge profile: height of its lip on the face [mm]."),
+                "projection" to prop("number", "How far it stands out of the face [mm]; recessed: depth of its pocket."),
+                "colour" to enumProp(listOf("inox", "chrome", "black", "white", "gold", "graphite"), "inox = stal szczotkowana, chrome = chrom, black = czarny mat, white = biały, gold = złoty / mosiądz, graphite = grafitowy."),
+                "along" to enumProp(listOf("start", "middle", "end"), "Where along the free edge: a vertical free edge (a door) start = top, end = bottom; a horizontal one (a drawer, a flap) start = left, end = right; middle = the middle of the edge."),
+                "along_offset" to prop("number", "From that end of the free edge to the near end of the handle [mm] (not with middle)."),
+                "from_edge" to prop("number", "From the free edge to the middle of the handle [mm]. An edge profile sits on the edge."),
+                "centred" to prop("boolean", "true = the handle in the middle of the front across the free edge (instead of from_edge) – e.g. a drawer handle in the middle of its front."),
+                "across" to prop("boolean", "Bar turned 90° (across the free edge, e.g. a horizontal bar on a door)."),
+            ),
         ),
         tool(
             "remove_items",

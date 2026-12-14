@@ -10,12 +10,9 @@ cabicad:
   # Where the encrypted API keys (secret.key, ai-settings.json) are kept – override with CABICAD_DATA_DIR
   data-dir: ${CABICAD_DATA_DIR:./data}
   ai:
-    # Claude API (Messages API) of the plan assistant; a mock server can be set with CABICAD_AI_BASE_URL
-    base-url: ${CABICAD_AI_BASE_URL:https://api.anthropic.com}
-    api-version: 2026-10-21
+    # Timeout of one call to OpenRouter [s] – reading a large PDF and thinking take a while
     timeout-seconds: 600
-    screening-model: claude-haiku-5-5
-    # OpenRouter (any model, one key – Ustawienia AI); a mock server can be set with CABICAD_OPENROUTER_BASE_URL
+    # OpenRouter – the only provider of the AI models (one key – Ustawienia → Konfiguracja AI); a mock server can be set with CABICAD_OPENROUTER_BASE_URL
     openrouter:
       base-url: ${CABICAD_OPENROUTER_BASE_URL:https://openrouter.ai/api}
       screening-model: anthropic/claude-haiku-5.5

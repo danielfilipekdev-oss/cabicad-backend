@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice
 /** AI features switched off or no API key – the frontend shows the message with a link to the settings. */
 class AiNotConfiguredException(message: String) : RuntimeException(message)
 
-/** An error of a model API (the Claude API, OpenRouter) or of the connection to it, with a message in Polish. */
+/** An error of a model API (OpenRouter) or of the connection to it, with a message in Polish. */
 class AiApiException(val status: Int, message: String) : RuntimeException(message)
 
 /** A request of the frontend that breaks the rules (sizes, types, the order of the turns…). */

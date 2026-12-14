@@ -5,15 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.stereotype.Component
 
 /**
- * Where the requests of the assistants go. In and out always in the Messages API format the assistants build and
- * read (`AssistantChatService`): the Claude API directly, OpenRouter's Anthropic format for the Claude models, or
- * OpenRouter's Chat Completions for the others (translated by [ChatCompletionsFormat]).
+ * Where the requests of the assistants go – always OpenRouter. In and out in the Messages API format the assistants
+ * build and read (`AssistantChatService`): OpenRouter's Anthropic format for the Claude models, its Chat Completions
+ * for the others (translated by [ChatCompletionsFormat]).
  */
 interface ModelConnection {
     val model: String
-
-    /** `defer_loading` + `tool_reference` may be tried (else the deferred tools go as ordinary tools). */
-    val deferredTools: Boolean
 
     /** One request; `betas` – the `anthropic-beta` header (ignored where there is no such thing). */
     fun create(body: Map<String, Any?>, betas: List<String> = emptyList()): JsonNode
@@ -22,19 +19,9 @@ interface ModelConnection {
     fun usage(tree: JsonNode): PlanChatUsage
 }
 
-/** The Claude API (Anthropic directly) – as before. */
-class AnthropicConnection(private val client: ClaudeClient, private val apiKey: String, override val model: String) : ModelConnection {
-    override val deferredTools = true
-
-    override fun create(body: Map<String, Any?>, betas: List<String>): JsonNode = client.createMessage(apiKey, withoutBlocks(body, FOREIGN_TO_ANTHROPIC), betas)
-
-    override fun usage(tree: JsonNode) = PlanChatUsage.of(tree, model)
-}
-
 /**
  * OpenRouter's Anthropic Messages format (`/v1/messages`) – the Claude models: files in tool results, thinking blocks,
- * cache breakpoints stay as they are. Anthropic's own servers first (the thinking signatures are theirs). The
- * deferred tools go as ordinary ones (OpenRouter documents `defer_loading` only for its own tools).
+ * cache breakpoints stay as they are. Anthropic's own servers first (the thinking signatures are theirs).
  */
 class OpenRouterMessagesConnection(
     private val client: OpenRouterClient,
@@ -43,8 +30,6 @@ class OpenRouterMessagesConnection(
     override val model: String,
     private val noDataCollection: Boolean,
 ) : ModelConnection {
-    override val deferredTools = false
-
     override fun create(body: Map<String, Any?>, betas: List<String>): JsonNode =
         client.messages(apiKey, clampMaxTokens(withoutBlocks(body, FOREIGN_TO_ANTHROPIC), models.find(model)) + ("provider" to providerPreferences(model, noDataCollection)), betas)
 
@@ -60,8 +45,6 @@ class OpenRouterChatConnection(
     override val model: String,
     private val noDataCollection: Boolean,
 ) : ModelConnection {
-    override val deferredTools = false
-
     override fun create(body: Map<String, Any?>, betas: List<String>): JsonNode {
         val prefs = providerPreferences(model, noDataCollection)
         val request = ChatCompletionsFormat.request(clampMaxTokens(body, models.find(model)), mapper, if (prefs.isEmpty()) emptyMap() else mapOf("provider" to prefs))
@@ -74,23 +57,18 @@ class OpenRouterChatConnection(
 /** Picks the connection for the settings (the chats) and for the screening of the files. */
 @Component
 class ModelConnections(
-    private val claude: ClaudeClient,
     private val openRouter: OpenRouterClient,
     private val models: OpenRouterModels,
     private val mapper: ObjectMapper,
-    private val properties: AiProperties,
 ) {
     fun forChat(config: AiSettingsService.AiConfig): ModelConnection = connect(config, config.model)
 
-    /** The screening: Claude Haiku – directly, or through OpenRouter (its Anthropic format, the JSON answer format works the same). */
-    fun forScreening(config: AiSettingsService.AiConfig): ModelConnection =
-        if (config.openRouter) connect(config, models.screeningModel()) else AnthropicConnection(claude, config.apiKey, properties.screeningModel)
+    /** The screening: Claude Haiku through OpenRouter (its Anthropic format – the JSON answer format). */
+    fun forScreening(config: AiSettingsService.AiConfig): ModelConnection = connect(config, models.screeningModel())
 
-    private fun connect(config: AiSettingsService.AiConfig, model: String): ModelConnection = when {
-        !config.openRouter -> AnthropicConnection(claude, config.apiKey, model)
-        model.startsWith("anthropic/") -> OpenRouterMessagesConnection(openRouter, models, config.apiKey, model, config.noDataCollection)
-        else -> OpenRouterChatConnection(openRouter, models, mapper, config.apiKey, model, config.noDataCollection)
-    }
+    private fun connect(config: AiSettingsService.AiConfig, model: String): ModelConnection =
+        if (model.startsWith("anthropic/")) OpenRouterMessagesConnection(openRouter, models, config.apiKey, model, config.noDataCollection)
+        else OpenRouterChatConnection(openRouter, models, mapper, config.apiKey, model, config.noDataCollection)
 }
 
 /** Blocks of other models' formats that the Messages API does not take (the reasoning of a Chat Completions model). */

@@ -15,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Encryption of secrets (the Claude API key) with AES-256-GCM – like in KsięgowyAI. The encryption key comes from
+ * Encryption of secrets (the API keys of OpenRouter and fal.ai) with AES-256-GCM – like in KsięgowyAI. The encryption key comes from
  * `CABICAD_SECRET_KEY` (Base64, 32 bytes) or from `<data-dir>/secret.key`, created on the first start (owner-only
  * permissions where the file system supports them). The settings file alone does not reveal the API key.
  */
